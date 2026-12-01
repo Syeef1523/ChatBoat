@@ -1,0 +1,6 @@
+{
+  "name": "ChatBoat",
+  "description": "ChatBoat — Sail Into Conversations. Real-time social messaging platform with private chats, groups, public channels, global search, and moderation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

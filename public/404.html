@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ChatBoat</title>
+    <script>
+      (function () {
+        try {
+          var l = window.location;
+          var path = l.pathname || '/';
+          if (
+            path !== '/' &&
+            path !== '/index.html' &&
+            path.indexOf('/assets/') !== 0 &&
+            l.search.indexOf('__spa=') === -1
+          ) {
+            var target = path + (l.search || '') + (l.hash || '');
+            l.replace(l.origin + '/?__spa=' + encodeURIComponent(target));
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

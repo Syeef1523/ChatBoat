@@ -1,0 +1,1379 @@
+{
+  "meta": {
+    "updatedAt": 1794972293062,
+    "revision": 321
+  },
+  "users": {
+    "usr_957cf9d0b97d2fe42048": {
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "displayName": "Syeef",
+      "username": "monk",
+      "usernameLowercase": "monk",
+      "email": "syeef021@gmail.com",
+      "emailLowercase": "syeef021@gmail.com",
+      "passwordHash": "3f9a75db66ff5eb87651ec767faace6e:f2a396df247f0bdcdcefe72e3464daf7c109ddeeec90d902a1625c3b176583b46a2df815e519c762264f23da64a3c0b993fe2fb44225e46114ce88c361bebf09",
+      "emailVerified": true,
+      "profileSetupComplete": true,
+      "photoURL": "https://i.ibb.co/8DHJJQ5X/chatboat-avatar-1794745246673.jpg",
+      "bio": "Owner & CEO of ChatBoat.",
+      "isVerified": false,
+      "isOfficial": true,
+      "isBanned": false,
+      "isOwner": true,
+      "isOnline": false,
+      "lastSeen": 1794972244378,
+      "themePreference": "light",
+      "language": "en",
+      "notificationPrefs": {
+        "privateMessages": true,
+        "groupMessages": true,
+        "channelPosts": true,
+        "groupInvites": true,
+        "newSubscribers": true,
+        "adminNotices": true,
+        "browserPush": false
+      },
+      "privacyPrefs": {
+        "showLastSeen": true,
+        "showOnlineStatus": true,
+        "allowGroupInvites": true
+      },
+      "createdAt": 1794745208854,
+      "updatedAt": 1794932611674
+    },
+    "bot_cb_notifications": {
+      "uid": "bot_cb_notifications",
+      "displayName": "CB Notifications",
+      "username": "cbmsgs",
+      "usernameLowercase": "cbmsgs",
+      "email": "notifications@chatboat.internal",
+      "emailLowercase": "notifications@chatboat.internal",
+      "passwordHash": "",
+      "emailVerified": true,
+      "profileSetupComplete": true,
+      "photoURL": "https://i.ibb.co/jPGFMyrD/chatboat-avatar-1794847988356.jpg",
+      "bio": "Official non-repliable notification bot for ChatBoat system messages, security updates, and account notices.",
+      "isVerified": true,
+      "isOfficial": false,
+      "isBanned": false,
+      "isOwner": false,
+      "isBot": true,
+      "isNonRepliable": true,
+      "isOnline": true,
+      "lastSeen": 1794972544757,
+      "themePreference": "system",
+      "language": "en",
+      "notificationPrefs": {
+        "privateMessages": true,
+        "groupMessages": true,
+        "channelPosts": true,
+        "groupInvites": true,
+        "newSubscribers": true,
+        "adminNotices": true,
+        "browserPush": false
+      },
+      "privacyPrefs": {
+        "showLastSeen": false,
+        "showOnlineStatus": false,
+        "allowGroupInvites": false
+      },
+      "createdAt": 1794816824034,
+      "updatedAt": 1794847996534
+    },
+    "usr_2dfaf2ea17c5bbc8894c": {
+      "uid": "usr_2dfaf2ea17c5bbc8894c",
+      "displayName": "ChatBoat Test",
+      "username": "cbtest",
+      "usernameLowercase": "cbtest",
+      "email": "syeef1523@gmail.com",
+      "emailLowercase": "syeef1523@gmail.com",
+      "passwordHash": "f9d3aad98b804ca105cde5fa9d4a4b79:32b6ecbc19c74028daf475ab4a3a8d9db42faf22bf23c3bb6a254e250c76bd60f04b67e85ee0df4cd434b3caf38bdf39cc60cd5f40629f9a9618332defd59c16",
+      "emailVerified": true,
+      "profileSetupComplete": true,
+      "photoURL": "",
+      "bio": "",
+      "isVerified": false,
+      "isOfficial": false,
+      "isBanned": false,
+      "isOwner": false,
+      "isOnline": false,
+      "lastSeen": 1794821642744,
+      "themePreference": "system",
+      "language": "en",
+      "notificationPrefs": {
+        "privateMessages": true,
+        "groupMessages": true,
+        "channelPosts": true,
+        "groupInvites": true,
+        "newSubscribers": true,
+        "adminNotices": true,
+        "browserPush": false
+      },
+      "privacyPrefs": {
+        "showLastSeen": true,
+        "showOnlineStatus": true,
+        "allowGroupInvites": true
+      },
+      "createdAt": 1794821035681,
+      "updatedAt": 1794830345999
+    }
+  },
+  "usernameRegistry": {
+    "monk": "usr_957cf9d0b97d2fe42048",
+    "cbmsgs": "bot_cb_notifications",
+    "cbtest": "usr_2dfaf2ea17c5bbc8894c"
+  },
+  "emailRegistry": {
+    "syeef021@gmail.com": "usr_957cf9d0b97d2fe42048",
+    "syeef1523@gmail.com": "usr_2dfaf2ea17c5bbc8894c"
+  },
+  "sessions": {
+    "sess_5a7dbf73615fb46d81b2": {
+      "sessionId": "sess_5a7dbf73615fb46d81b2",
+      "uid": "usr_2dfaf2ea17c5bbc8894c",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36",
+      "ip": "169.254.169.126",
+      "createdAt": 1794821035681,
+      "lastActiveAt": 1794821387103
+    },
+    "sess_15c4214e41a7080b0205": {
+      "sessionId": "sess_15c4214e41a7080b0205",
+      "uid": "usr_2dfaf2ea17c5bbc8894c",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36",
+      "ip": "169.254.169.126",
+      "createdAt": 1794821387166,
+      "lastActiveAt": 1794821553063
+    },
+    "sess_2f25ad9feda445bf9c38": {
+      "sessionId": "sess_2f25ad9feda445bf9c38",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36",
+      "ip": "169.254.169.126",
+      "createdAt": 1794902744167,
+      "lastActiveAt": 1794972183239
+    },
+    "sess_0340fc86d841bbe09d0a": {
+      "sessionId": "sess_0340fc86d841bbe09d0a",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
+      "ip": "169.254.169.126",
+      "createdAt": 1794932428871,
+      "lastActiveAt": 1794932428871
+    },
+    "sess_616ef9fa476d7041a7f2": {
+      "sessionId": "sess_616ef9fa476d7041a7f2",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
+      "ip": "169.254.169.126",
+      "createdAt": 1794932587132,
+      "lastActiveAt": 1794933066340
+    }
+  },
+  "verificationTokens": {
+    "rtok_555a171f9f660642ad7e": {
+      "token": "rtok_555a171f9f660642ad7e",
+      "code": "839592",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "email": "syeef021@gmail.com",
+      "type": "reset_password",
+      "expiresAt": 1794906324164
+    }
+  },
+  "chats": {
+    "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048": {
+      "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+      "participants": [
+        "bot_cb_notifications",
+        "usr_957cf9d0b97d2fe42048"
+      ],
+      "createdAt": 1794817266628,
+      "lastMessage": "Verified Badge Updated Your verified badge status was updated by an administrator.",
+      "lastMessageType": "text",
+      "lastMessageSenderId": "bot_cb_notifications",
+      "lastMessageAt": 1794902880656,
+      "unreadCounts": {
+        "bot_cb_notifications": 0,
+        "usr_957cf9d0b97d2fe42048": 0
+      },
+      "pinnedBy": {},
+      "archivedBy": {},
+      "mutedBy": {},
+      "clearedAt": {},
+      "deletedFor": {},
+      "pinnedMessageId": null
+    },
+    "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c": {
+      "chatId": "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c",
+      "participants": [
+        "bot_cb_notifications",
+        "usr_2dfaf2ea17c5bbc8894c"
+      ],
+      "createdAt": 1794821035740,
+      "lastMessage": "Official Status Updated Your official designation was updated by an administrator.",
+      "lastMessageType": "text",
+      "lastMessageSenderId": "bot_cb_notifications",
+      "lastMessageAt": 1794830345999,
+      "unreadCounts": {
+        "bot_cb_notifications": 0,
+        "usr_2dfaf2ea17c5bbc8894c": 2
+      },
+      "pinnedBy": {},
+      "archivedBy": {},
+      "mutedBy": {},
+      "clearedAt": {},
+      "deletedFor": {},
+      "pinnedMessageId": null
+    },
+    "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048": {
+      "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+      "participants": [
+        "usr_2dfaf2ea17c5bbc8894c",
+        "usr_957cf9d0b97d2fe42048"
+      ],
+      "createdAt": 1794821415536,
+      "lastMessage": "@monk",
+      "lastMessageType": "text",
+      "lastMessageSenderId": "usr_957cf9d0b97d2fe42048",
+      "lastMessageAt": 1794830939033,
+      "unreadCounts": {
+        "usr_2dfaf2ea17c5bbc8894c": 8,
+        "usr_957cf9d0b97d2fe42048": 0
+      },
+      "pinnedBy": {},
+      "archivedBy": {},
+      "mutedBy": {},
+      "clearedAt": {},
+      "deletedFor": {},
+      "pinnedMessageId": null
+    }
+  },
+  "messages": {
+    "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048": [
+      {
+        "messageId": "msg_e6a955eb50950a2b4352",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "ChatBoat Official Notifications\nOfficial account updates, verification notices, security alerts, and system announcements will be delivered here. Replies are disabled for this bot.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794817266628,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_0354cf485fd4c2b8c206",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Granted\nCongratulations! Your profile has been verified on ChatBoat.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794848061449,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_a4be2ef57fd2c5d8744c",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Updated\nYour verified badge status was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794848081708,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_92006da81ac8e7aed80b",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Official Status Updated\nYour official designation was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794848082690,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_8b4facb131573ceddc07",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Official Status Granted\nYour account now carries the Official ChatBoat designation.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794848085108,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_cbe2958ba9b4d354ea51",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Granted\nCongratulations! Your profile has been verified on ChatBoat.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902856344,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_b1df82068e6157756aab",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Updated\nYour verified badge status was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902859996,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_0515be7163bc497c26c3",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Granted\nCongratulations! Your profile has been verified on ChatBoat.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902862948,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_d9061af89ffa8ba9d9a4",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Updated\nYour verified badge status was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902865449,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_1c871ae18db733b29f3a",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Granted\nCongratulations! Your profile has been verified on ChatBoat.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902877958,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_0a46ca5d245886c2f95a",
+        "chatId": "chat_bot_cb_notifications_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Verified Badge Updated\nYour verified badge status was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794902880656,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      }
+    ],
+    "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c": [
+      {
+        "messageId": "msg_81c3f957746e84564750",
+        "chatId": "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "ChatBoat Official Notifications\nOfficial account updates, verification notices, security alerts, and system announcements will be delivered here. Replies are disabled for this bot.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_2dfaf2ea17c5bbc8894c"
+        ],
+        "createdAt": 1794821035740,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_cb25461d7e3ff2bd098a",
+        "chatId": "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Welcome to ChatBoat\nYour email (syeef1523@gmail.com) is verified and your account @cbtest is ready. Official security alerts and system notices will appear in this chat.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications",
+          "usr_2dfaf2ea17c5bbc8894c"
+        ],
+        "createdAt": 1794821185130,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_a1c968ccf0dfb1e587b3",
+        "chatId": "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Official Status Granted\nYour account now carries the Official ChatBoat designation.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications"
+        ],
+        "createdAt": 1794829978757,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_9f1cfbfc510c3e3b31f0",
+        "chatId": "chat_bot_cb_notifications_usr_2dfaf2ea17c5bbc8894c",
+        "senderId": "bot_cb_notifications",
+        "type": "text",
+        "text": "Official Status Updated\nYour official designation was updated by an administrator.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_cb_notifications"
+        ],
+        "createdAt": 1794830345999,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      }
+    ],
+    "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048": [
+      {
+        "messageId": "msg_ff8edb2748d9f4faf3f3",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "text",
+        "text": "Hello sir!",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_2dfaf2ea17c5bbc8894c",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794821428759,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_ec1c8ca06dc409a6082f",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "text",
+        "text": "How are you",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_2dfaf2ea17c5bbc8894c",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794821504325,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_edfa71dcfd45f0a3b921",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "image",
+        "text": "This message was deleted.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_2dfaf2ea17c5bbc8894c",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794821515517,
+        "editedAt": null,
+        "deletedAt": 1794824351844,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_17bf48dab43c5adda102",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "I'm fine do you need a verification batch",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794821635738,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_d3fc5553938e611a03fa",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "This message was deleted.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794821708719,
+        "editedAt": null,
+        "deletedAt": 1794824337310,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_d608bfcddfa0a647b9ed",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "How are you",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": {
+          "name": "ChatBoat Test"
+        },
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794825405616,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_56d15d17bb86b9ebfe70",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "You are not an official person now. Sorry 😐.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794830380759,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_29385842d37012def6c5",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "Please don't worry.",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794830530751,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_1409184721aaccf4d512",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "Hello\n\n\nTest message",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794830548194,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_645ef2c95b295e1120ad",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "@cbnews",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794830928046,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_ab833989bac7f9c7bc91",
+        "chatId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "@monk",
+        "imageURL": "",
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1794830939033,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      }
+    ]
+  },
+  "groups": {},
+  "groupUsernameRegistry": {},
+  "groupMembers": {},
+  "groupMessages": {},
+  "channels": {
+    "chn_fa5235c71355899266ed": {
+      "channelId": "chn_fa5235c71355899266ed",
+      "name": "ChatBoat News",
+      "username": "cbnews",
+      "usernameLowercase": "cbnews",
+      "description": "Official channel of ChatBoat for news & updates",
+      "photoURL": "https://i.ibb.co/QS2yd7s/chatboat-channel-1794814367628.jpg",
+      "ownerId": "usr_957cf9d0b97d2fe42048",
+      "admins": [
+        "usr_957cf9d0b97d2fe42048"
+      ],
+      "subscriberCount": 1,
+      "isVerified": true,
+      "isOfficial": false,
+      "isBanned": false,
+      "pinnedPostId": "post_c8bcd24342f55062f67d",
+      "lastPostText": "Photo: Hello welcome to ChatBoat",
+      "lastPostAt": 1794745779151,
+      "createdAt": 1794745721340,
+      "updatedAt": 1794817292708
+    }
+  },
+  "channelUsernameRegistry": {
+    "cbnews": "chn_fa5235c71355899266ed"
+  },
+  "channelSubscribers": {
+    "chn_fa5235c71355899266ed": [
+      "usr_957cf9d0b97d2fe42048"
+    ]
+  },
+  "channelPosts": {
+    "chn_fa5235c71355899266ed": [
+      {
+        "postId": "post_c8bcd24342f55062f67d",
+        "channelId": "chn_fa5235c71355899266ed",
+        "authorId": "usr_957cf9d0b97d2fe42048",
+        "type": "image",
+        "text": "Hello welcome to ChatBoat",
+        "imageURL": "https://i.ibb.co/zWkcLwwL/chatboat-channel-post-1794745776615.jpg",
+        "reactions": {},
+        "views": 1,
+        "createdAt": 1794745779151,
+        "editedAt": 1794745814710,
+        "deletedAt": null,
+        "viewedBy": [
+          "u:usr_957cf9d0b97d2fe42048"
+        ]
+      }
+    ]
+  },
+  "notifications": {
+    "usr_957cf9d0b97d2fe42048": [
+      {
+        "notificationId": "notif_6dc374671d3c8f163d70",
+        "recipientId": "usr_957cf9d0b97d2fe42048",
+        "type": "private_message",
+        "title": "ChatBoat Test",
+        "body": "Photo",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794821515517
+      },
+      {
+        "notificationId": "notif_2c38a912d34f42916fb3",
+        "recipientId": "usr_957cf9d0b97d2fe42048",
+        "type": "private_message",
+        "title": "ChatBoat Test",
+        "body": "How are you",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794821504325
+      },
+      {
+        "notificationId": "notif_230434ca4812ab190312",
+        "recipientId": "usr_957cf9d0b97d2fe42048",
+        "type": "private_message",
+        "title": "ChatBoat Test",
+        "body": "Hello sir!",
+        "senderId": "usr_2dfaf2ea17c5bbc8894c",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794821428759
+      },
+      {
+        "notificationId": "notif_c6ea693ff68a9c68e6ff",
+        "recipientId": "usr_957cf9d0b97d2fe42048",
+        "type": "admin_notice",
+        "title": "Official Status Granted",
+        "body": "Your account now carries the Official ChatBoat designation.",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "usr_957cf9d0b97d2fe42048",
+        "referenceType": "profile",
+        "read": true,
+        "createdAt": 1794745293141
+      }
+    ],
+    "usr_2dfaf2ea17c5bbc8894c": [
+      {
+        "notificationId": "notif_5de907ba6b8168cd4281",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "@monk",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794830939034
+      },
+      {
+        "notificationId": "notif_243ed0134f4738c1d07f",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "@cbnews",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794830928046
+      },
+      {
+        "notificationId": "notif_df8d63d4fa4ab793d7df",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "Hello\n\n\nTest message",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794830548194
+      },
+      {
+        "notificationId": "notif_853efd089293f0fa0029",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "Please don't worry.",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794830530752
+      },
+      {
+        "notificationId": "notif_c6d5eb40a7b21702974c",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "You are not an official person now. Sorry 😐.",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794830380760
+      },
+      {
+        "notificationId": "notif_001ec1dcc3aa72dc6cca",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "How are you",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794825405616
+      },
+      {
+        "notificationId": "notif_ca451d618b9629e2a107",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "Yes sir please 🥺",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794821708719
+      },
+      {
+        "notificationId": "notif_6c35ccc3953876f5ead7",
+        "recipientId": "usr_2dfaf2ea17c5bbc8894c",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "I'm fine do you need a verification batch",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_usr_2dfaf2ea17c5bbc8894c_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1794821635738
+      }
+    ]
+  },
+  "userBlocks": {
+    "usr_957cf9d0b97d2fe42048": []
+  },
+  "reports": [
+    {
+      "reportId": "rep_ce9cf3e8ca7d5299f74f",
+      "reporterId": "usr_957cf9d0b97d2fe42048",
+      "targetType": "user",
+      "targetId": "usr_2dfaf2ea17c5bbc8894c",
+      "targetLabel": "@cbtest",
+      "reason": "Spam or unwanted messages",
+      "details": "He is a dangerous person",
+      "status": "dismissed",
+      "createdAt": 1794826182596
+    }
+  ],
+  "adminLogs": [
+    {
+      "logId": "alog_654c004dcacc147cfff7",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "removed Verified badge",
+      "createdAt": 1794902880657
+    },
+    {
+      "logId": "alog_93f80bf259267e44f6c0",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Verified badge",
+      "createdAt": 1794902877959
+    },
+    {
+      "logId": "alog_8c60b7457ee7e6196996",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "removed Verified badge",
+      "createdAt": 1794902865450
+    },
+    {
+      "logId": "alog_2148c37ce1e8a3b4a325",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Verified badge",
+      "createdAt": 1794902862949
+    },
+    {
+      "logId": "alog_ec447dd5d720fdf787fe",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "removed Verified badge",
+      "createdAt": 1794902859997
+    },
+    {
+      "logId": "alog_74d538f87d25e8fd3981",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Verified badge",
+      "createdAt": 1794902856344
+    },
+    {
+      "logId": "alog_cd919c5316b7b2c9de81",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902825929
+    },
+    {
+      "logId": "alog_de62639b115c9270e7df",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902825862
+    },
+    {
+      "logId": "alog_e375d150f029c5834280",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902777330
+    },
+    {
+      "logId": "alog_37a716030fe7cbdceef7",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902777223
+    },
+    {
+      "logId": "alog_4552a51b94bb2b862c20",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902771184
+    },
+    {
+      "logId": "alog_352bc82b26096121cd12",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902771179
+    },
+    {
+      "logId": "alog_b2f3a4d1e2a274d4f89c",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902770003
+    },
+    {
+      "logId": "alog_45f5d9d2b4d6557ebe44",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902769997
+    },
+    {
+      "logId": "alog_3776a1d1d1960b51c576",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: everyone, Allowed users: none",
+      "createdAt": 1794902764780
+    },
+    {
+      "logId": "alog_c65c9339cd76eb8100e0",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: everyone, Allowed users: none",
+      "createdAt": 1794902764778
+    },
+    {
+      "logId": "alog_148862112217ddd067fc",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902763944
+    },
+    {
+      "logId": "alog_05fa1b96a728336a2843",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: verified_only, Allowed users: none",
+      "createdAt": 1794902763846
+    },
+    {
+      "logId": "alog_17eafefc6bddf93f5be4",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902758664
+    },
+    {
+      "logId": "alog_67d24e6a8882960f2d15",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_MESSAGING_SETTING_UPDATED",
+      "targetType": "system",
+      "targetId": "owner_messaging",
+      "targetLabel": "Owner Messaging Settings",
+      "details": "Setting: selected_only, Allowed users: none",
+      "createdAt": 1794902758258
+    },
+    {
+      "logId": "alog_5ece37010693cac8a195",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Official badge",
+      "createdAt": 1794848085109
+    },
+    {
+      "logId": "alog_9c929cfa835f6b193c1d",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "removed Official badge",
+      "createdAt": 1794848082691
+    },
+    {
+      "logId": "alog_7345bbd14b87f187737c",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "removed Verified badge",
+      "createdAt": 1794848081708
+    },
+    {
+      "logId": "alog_8cfeac94e01f88c8a51d",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Verified badge",
+      "createdAt": 1794848061450
+    },
+    {
+      "logId": "alog_87bdb31c0cbd79eb62cb",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "BOT_MODERATION",
+      "targetType": "user",
+      "targetId": "bot_cb_notifications",
+      "targetLabel": "@cbmsgs",
+      "details": "updated bot picture",
+      "createdAt": 1794847996535
+    },
+    {
+      "logId": "alog_e917c231ac31a931edd9",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_2dfaf2ea17c5bbc8894c",
+      "targetLabel": "@cbtest",
+      "details": "removed Official badge",
+      "createdAt": 1794830345999
+    },
+    {
+      "logId": "alog_c65036a804d4111031fa",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_2dfaf2ea17c5bbc8894c",
+      "targetLabel": "@cbtest",
+      "details": "granted Official badge",
+      "createdAt": 1794829978758
+    },
+    {
+      "logId": "alog_523dac2f2080a15aa0ec",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "REPORT_UPDATE",
+      "targetType": "user",
+      "targetId": "usr_2dfaf2ea17c5bbc8894c",
+      "targetLabel": "@cbtest",
+      "details": "Marked report as dismissed",
+      "createdAt": 1794826529692
+    },
+    {
+      "logId": "alog_1da1da6023cff4c1f8fd",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "BOT_MODERATION",
+      "targetType": "user",
+      "targetId": "bot_cb_notifications",
+      "targetLabel": "@cbmsgs",
+      "details": "changed username @cbnoti -> @cbmsgs",
+      "createdAt": 1794817315002
+    },
+    {
+      "logId": "alog_56dd26386d23afddfcd8",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "CHANNEL_MODERATION",
+      "targetType": "channel",
+      "targetId": "chn_fa5235c71355899266ed",
+      "targetLabel": "@cbnews",
+      "details": "granted Verified badge",
+      "createdAt": 1794745896803
+    },
+    {
+      "logId": "alog_4e057d605ce990e41712",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "USER_MODERATION",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "granted Official badge",
+      "createdAt": 1794745293142
+    },
+    {
+      "logId": "alog_ed32ae76dc6db68278c8",
+      "actorId": "usr_957cf9d0b97d2fe42048",
+      "actorUsername": "monk",
+      "action": "OWNER_BOOTSTRAP",
+      "targetType": "user",
+      "targetId": "usr_957cf9d0b97d2fe42048",
+      "targetLabel": "@monk",
+      "details": "Server bootstrapped owner privileges for verified email syeef021@gmail.com",
+      "createdAt": 1794745215434
+    }
+  ],
+  "imageMetadata": {
+    "img_82e868830da3d81da17f": {
+      "imageId": "img_82e868830da3d81da17f",
+      "ownerId": "usr_957cf9d0b97d2fe42048",
+      "context": "avatar",
+      "url": "https://i.ibb.co/8DHJJQ5X/chatboat-avatar-1794745246673.jpg",
+      "thumbUrl": "https://i.ibb.co/Lz3MMstv/chatboat-avatar-1794745246673.jpg",
+      "deleteUrl": "https://ibb.co/Lz3MMstv/75ba11586ad0412a16b9078f66fc06c4",
+      "sizeBytes": 163455,
+      "mimeType": "image/jpeg",
+      "createdAt": 1794745249084
+    },
+    "img_1c2706db3b773097eaa0": {
+      "imageId": "img_1c2706db3b773097eaa0",
+      "ownerId": "usr_957cf9d0b97d2fe42048",
+      "context": "channel_post",
+      "url": "https://i.ibb.co/zWkcLwwL/chatboat-channel-post-1794745776615.jpg",
+      "thumbUrl": "https://i.ibb.co/Ng4hkzzk/chatboat-channel-post-1794745776615.jpg",
+      "deleteUrl": "https://ibb.co/Ng4hkzzk/b785298c536f3129374ae72e9e22fa1a",
+      "sizeBytes": 82334,
+      "mimeType": "image/jpeg",
+      "createdAt": 1794745778658
+    },
+    "img_77de5b9082f37e07d5ab": {
+      "imageId": "img_77de5b9082f37e07d5ab",
+      "ownerId": "usr_957cf9d0b97d2fe42048",
+      "context": "channel",
+      "url": "https://i.ibb.co/QS2yd7s/chatboat-channel-1794814367628.jpg",
+      "thumbUrl": "https://i.ibb.co/bwScJjp/chatboat-channel-1794814367628.jpg",
+      "deleteUrl": "https://ibb.co/bwScJjp/f658456d6883810539144067c0a444ef",
+      "sizeBytes": 82334,
+      "mimeType": "image/jpeg",
+      "createdAt": 1794817292319
+    },
+    "img_186165cdb0891e8bcc88": {
+      "imageId": "img_186165cdb0891e8bcc88",
+      "ownerId": "usr_2dfaf2ea17c5bbc8894c",
+      "context": "chat",
+      "url": "https://i.ibb.co/v4HVYDs9/chatboat-chat-1794821512114.jpg",
+      "thumbUrl": "https://i.ibb.co/fd2qvQ8J/chatboat-chat-1794821512114.jpg",
+      "deleteUrl": "https://ibb.co/fd2qvQ8J/d6e55d1a81be83f1670224a600797acf",
+      "sizeBytes": 475143,
+      "mimeType": "image/jpeg",
+      "createdAt": 1794821515003
+    },
+    "img_252e381be651f3e4a115": {
+      "imageId": "img_252e381be651f3e4a115",
+      "ownerId": "usr_957cf9d0b97d2fe42048",
+      "context": "avatar",
+      "url": "https://i.ibb.co/jPGFMyrD/chatboat-avatar-1794847988356.jpg",
+      "thumbUrl": "https://i.ibb.co/C3vF7bHQ/chatboat-avatar-1794847988356.jpg",
+      "deleteUrl": "https://ibb.co/C3vF7bHQ/1b29c34f0b2dd2231d6456d45e464ac9",
+      "sizeBytes": 114740,
+      "mimeType": "image/jpeg",
+      "createdAt": 1794847990593
+    }
+  },
+  "apkDownloadUrl": "",
+  "ownerMessageSetting": "selected_only",
+  "ownerAllowedUsernames": []
+}

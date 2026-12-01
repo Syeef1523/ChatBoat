@@ -1,0 +1,20 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <mask id="chatboat-verified-badge-mask">
+      <g fill="#ffffff">
+        <rect x="9.75" y="9.75" width="44.5" height="44.5" rx="3.6" />
+        <rect x="9.75" y="9.75" width="44.5" height="44.5" rx="3.6" transform="rotate(22.5 32 32)" />
+        <rect x="9.75" y="9.75" width="44.5" height="44.5" rx="3.6" transform="rotate(45 32 32)" />
+        <rect x="9.75" y="9.75" width="44.5" height="44.5" rx="3.6" transform="rotate(67.5 32 32)" />
+      </g>
+      <path
+        d="M17.6 32.2L27 41.6L46.8 22"
+        stroke="#000000"
+        stroke-width="7.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </mask>
+  </defs>
+  <rect width="64" height="64" fill="#0284c7" mask="url(#chatboat-verified-badge-mask)" />
+</svg>

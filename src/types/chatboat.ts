@@ -1,0 +1,258 @@
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+export interface NotificationPrefs {
+  privateMessages: boolean;
+  groupMessages: boolean;
+  channelPosts: boolean;
+  groupInvites: boolean;
+  newSubscribers: boolean;
+  adminNotices: boolean;
+  browserPush: boolean;
+}
+
+export interface PrivacyPrefs {
+  showLastSeen: boolean;
+  showOnlineStatus: boolean;
+  allowGroupInvites: boolean;
+}
+
+export interface UserPublic {
+  uid: string;
+  displayName: string;
+  username: string;
+  usernameLowercase: string;
+  photoURL: string;
+  bio: string;
+  isVerified: boolean;
+  isOfficial: boolean;
+  isBanned: boolean;
+  isOwner: boolean;
+  isBot?: boolean;
+  isNonRepliable?: boolean;
+  isOnline: boolean;
+  lastSeen: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UserPrivate extends UserPublic {
+  email: string;
+  emailVerified: boolean;
+  profileSetupComplete: boolean;
+  themePreference: ThemePreference;
+  language: string;
+  notificationPrefs: NotificationPrefs;
+  privacyPrefs: PrivacyPrefs;
+}
+
+export interface MessageReplySnapshot {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  type: 'text' | 'image';
+  text: string;
+}
+
+export interface Message {
+  messageId: string;
+  chatId: string;
+  senderId: string;
+  type: 'text' | 'image';
+  text: string;
+  imageURL: string;
+  replyTo: MessageReplySnapshot | null;
+  forwardedFrom: { name: string; username?: string } | null;
+  reactions: Record<string, string[]>;
+  readBy: string[];
+  createdAt: number;
+  editedAt: number | null;
+  deletedAt: number | null;
+  deletedFor: string[];
+}
+
+export interface Chat {
+  chatId: string;
+  participants: string[];
+  createdAt: number;
+  lastMessage: string;
+  lastMessageType: 'text' | 'image' | 'none';
+  lastMessageSenderId: string | null;
+  lastMessageAt: number;
+  unreadCounts: Record<string, number>;
+  pinnedBy: Record<string, boolean>;
+  archivedBy: Record<string, boolean>;
+  mutedBy: Record<string, boolean>;
+  clearedAt: Record<string, number>;
+  deletedFor: Record<string, number>;
+  pinnedMessageId: string | null;
+  otherUser?: UserPublic | null;
+}
+
+export interface Group {
+  groupId: string;
+  name: string;
+  username: string;
+  usernameLowercase: string;
+  description: string;
+  photoURL: string;
+  ownerId: string;
+  admins: string[];
+  membersCount: number;
+  isPrivate: boolean;
+  inviteCode: string;
+  isVerified: boolean;
+  isOfficial: boolean;
+  isBanned: boolean;
+  pinnedMessageId: string | null;
+  allowMemberMessages: boolean;
+  allowMemberInvites: boolean;
+  lastMessage: string;
+  lastMessageAt: number;
+  createdAt: number;
+  updatedAt: number;
+  isMember?: boolean;
+  myRole?: 'owner' | 'admin' | 'member' | null;
+  isMuted?: boolean;
+}
+
+export interface GroupMember {
+  id: string;
+  groupId: string;
+  uid: string;
+  role: 'owner' | 'admin' | 'member';
+  canSendMessages: boolean;
+  canInvite: boolean;
+  muted: boolean;
+  joinedAt: number;
+  user?: UserPublic | null;
+}
+
+export interface GroupMessage {
+  messageId: string;
+  groupId: string;
+  senderId: string;
+  type: 'text' | 'image' | 'system';
+  text: string;
+  imageURL: string;
+  replyTo: MessageReplySnapshot | null;
+  reactions: Record<string, string[]>;
+  createdAt: number;
+  editedAt: number | null;
+  deletedAt: number | null;
+  sender?: UserPublic | null;
+}
+
+export interface Channel {
+  channelId: string;
+  name: string;
+  username: string;
+  usernameLowercase: string;
+  description: string;
+  photoURL: string;
+  ownerId: string;
+  admins: string[];
+  subscriberCount: number;
+  isVerified: boolean;
+  isOfficial: boolean;
+  isBanned: boolean;
+  pinnedPostId: string | null;
+  lastPostText: string;
+  lastPostAt: number;
+  createdAt: number;
+  updatedAt: number;
+  isSubscribed?: boolean;
+  myRole?: 'owner' | 'admin' | null;
+}
+
+export interface ChannelPost {
+  postId: string;
+  channelId: string;
+  authorId: string;
+  type: 'text' | 'image';
+  text: string;
+  imageURL: string;
+  reactions: Record<string, string[]>;
+  views: number;
+  createdAt: number;
+  editedAt: number | null;
+  deletedAt: number | null;
+  author?: UserPublic | null;
+}
+
+export interface NotificationItem {
+  notificationId: string;
+  recipientId: string;
+  type:
+    | 'private_message'
+    | 'group_message'
+    | 'channel_post'
+    | 'group_invite'
+    | 'group_membership'
+    | 'new_subscriber'
+    | 'admin_notice';
+  title: string;
+  body: string;
+  senderId: string | null;
+  referenceId: string;
+  referenceType: 'chat' | 'group' | 'channel' | 'admin' | 'profile';
+  read: boolean;
+  createdAt: number;
+}
+
+export interface ReportItem {
+  reportId: string;
+  reporterId: string;
+  targetType: 'user' | 'group' | 'channel';
+  targetId: string;
+  targetLabel: string;
+  reason: string;
+  details: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  createdAt: number;
+}
+
+export interface AdminLog {
+  logId: string;
+  actorId: string;
+  actorUsername: string;
+  action: string;
+  targetType: 'user' | 'group' | 'channel' | 'system';
+  targetId: string;
+  targetLabel: string;
+  details: string;
+  createdAt: number;
+}
+
+export interface SessionInfo {
+  sessionId: string;
+  uid: string;
+  userAgent: string;
+  ip: string;
+  createdAt: number;
+  lastActiveAt: number;
+  isCurrent?: boolean;
+}
+
+export interface ImageMetadata {
+  imageId: string;
+  ownerId: string;
+  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post';
+  url: string;
+  thumbUrl: string;
+  deleteUrl: string;
+  sizeBytes: number;
+  mimeType: string;
+  createdAt: number;
+}
+
+export interface AdminStats {
+  totalUsers: number;
+  activeUsers: number;
+  totalGroups: number;
+  totalChannels: number;
+  totalMessages: number;
+  bannedUsers: number;
+  bannedGroupsAndChannels: number;
+  openReports: number;
+  apkDownloadUrl?: string;
+}

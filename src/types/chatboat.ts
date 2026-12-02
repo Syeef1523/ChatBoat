@@ -14,13 +14,17 @@ export interface PrivacyPrefs {
   showLastSeen: boolean;
   showOnlineStatus: boolean;
   allowGroupInvites: boolean;
+  showPhoneNumber: boolean;
 }
 
 export interface UserPublic {
   uid: string;
+  userId: string;
   displayName: string;
   username: string;
   usernameLowercase: string;
+  phoneNumber?: string;
+  phoneCountryCode?: string;
   photoURL: string;
   bio: string;
   isVerified: boolean;
@@ -39,6 +43,8 @@ export interface UserPrivate extends UserPublic {
   email: string;
   emailVerified: boolean;
   profileSetupComplete: boolean;
+  ownPhoneNumber?: string;
+  ownPhoneCountryCode?: string;
   themePreference: ThemePreference;
   language: string;
   notificationPrefs: NotificationPrefs;
@@ -245,6 +251,31 @@ export interface ImageMetadata {
   createdAt: number;
 }
 
+export interface VirtualNumberRecord {
+  numberNormalized: string;
+  formattedNumber: string;
+  note: string;
+  status: 'available' | 'used' | 'revoked';
+  createdBy: string;
+  createdAt: number;
+  assignedToUid: string | null;
+  assignedUsername?: string;
+  assignedAt: number | null;
+}
+
+export interface UnknownNumberOtpRecord {
+  otpId: string;
+  code: string;
+  phoneNormalized: string;
+  formattedNumber: string;
+  purpose: 'register' | 'settings';
+  requestedByUid: string | null;
+  requestedByLabel: string;
+  createdAt: number;
+  expiresAt: number;
+  used: boolean;
+}
+
 export interface AdminStats {
   totalUsers: number;
   activeUsers: number;
@@ -255,4 +286,6 @@ export interface AdminStats {
   bannedGroupsAndChannels: number;
   openReports: number;
   apkDownloadUrl?: string;
+  virtualNumbersCount?: number;
+  activeOtpsCount?: number;
 }

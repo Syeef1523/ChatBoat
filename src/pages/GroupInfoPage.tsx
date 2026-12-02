@@ -612,7 +612,7 @@ export function GroupInfoPage() {
                 <button
                   type="submit"
                   disabled={savingEdit || groupPhotoPct !== null}
-                  className="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-medium disabled:opacity-50"
+                  className="w-full sm:w-auto sm:min-w-[190px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium disabled:opacity-50"
                 >
                   {savingEdit ? 'Saving...' : 'Save Group Settings'}
                 </button>
@@ -620,18 +620,18 @@ export function GroupInfoPage() {
             )}
 
             {/* Add Member */}
-            <form onSubmit={handleAddMember} className="flex items-center gap-2 pt-2">
+            <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
               <input
                 type="text"
                 value={inviteUsername}
                 onChange={(e) => setInviteUsername(e.target.value)}
                 placeholder="Add member by @username..."
-                className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
               <button
                 type="submit"
                 disabled={addingMember}
-                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium whitespace-nowrap"
+                className="w-full sm:w-auto sm:min-w-[150px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium whitespace-nowrap text-center"
               >
                 {addingMember ? 'Adding...' : 'Add Member'}
               </button>

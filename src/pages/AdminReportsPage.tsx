@@ -198,11 +198,11 @@ export function AdminReportsPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                       {selectedEntry.user && (
                         <Link
                           to={`/u/${selectedEntry.user.username}`}
-                          className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5"
+                          className="flex-1 sm:flex-initial px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           <span>View Profile</span>
@@ -213,7 +213,7 @@ export function AdminReportsPage() {
                           type="button"
                           disabled={togglingBan}
                           onClick={() => void toggleBanUser(selectedEntry)}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                          className={`flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
                             selectedEntry.isBanned
                               ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                               : 'bg-red-600 hover:bg-red-700 text-white'

@@ -156,7 +156,10 @@ export function GlobalSearchPage() {
                           badgeSize={15}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
-                        <p className="text-xs font-mono text-sky-600 dark:text-sky-400">@{p.username}</p>
+                        <p className="text-xs font-mono text-sky-600 dark:text-sky-400">
+                          @{p.username}
+                          {p.userId ? ` · ID: ${p.userId}` : ''}
+                        </p>
                         {p.bio && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{p.bio}</p>}
                       </div>
                     </Link>

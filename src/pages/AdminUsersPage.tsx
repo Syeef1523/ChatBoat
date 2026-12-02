@@ -132,7 +132,7 @@ export function AdminUsersPage() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search users by @username, name, or email..."
+            placeholder="Search users by @username, ID, phone, name, or email..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
           />
         </div>
@@ -228,6 +228,10 @@ export function AdminUsersPage() {
                   ) : (
                     <>
                       <p>{u.email}</p>
+                      <p className="font-mono text-[11px] text-slate-500">
+                        ID: {u.userId}
+                        {u.ownPhoneNumber || u.phoneNumber ? ` · ${u.ownPhoneNumber || u.phoneNumber}` : ' · No phone'}
+                      </p>
                       <p>
                         {u.isBanned ? 'BANNED' : u.isOwner ? 'Owner' : 'Active'} · Joined {formatRelativeTime(u.createdAt)}
                       </p>
@@ -393,6 +397,10 @@ export function AdminUsersPage() {
                       ) : (
                         <>
                           <p>{u.email}</p>
+                          <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                            ID: {u.userId}
+                            {u.ownPhoneNumber || u.phoneNumber ? ` · ${u.ownPhoneNumber || u.phoneNumber}` : ' · No phone'}
+                          </p>
                           <p className="mt-0.5">
                             {u.isBanned ? 'BANNED' : u.isOwner ? 'Owner' : 'Active'} ·{' '}
                             Joined {formatRelativeTime(u.createdAt)}

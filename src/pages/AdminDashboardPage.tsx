@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
-import { ClipboardList, Download, Flag, Lock, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { ClipboardList, Download, Flag, KeyRound, Lock, Phone, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch } from '../lib/api';
@@ -10,6 +10,7 @@ export function AdminNav() {
   const links = [
     { to: '/admin', label: 'Overview', end: true, icon: <ShieldAlert className="w-4 h-4" /> },
     { to: '/admin/users', label: 'Users', end: false, icon: <UserCog className="w-4 h-4" /> },
+    { to: '/admin/numbers', label: '+888 & OTPs', end: false, icon: <Phone className="w-4 h-4" /> },
     { to: '/admin/groups', label: 'Groups', end: false, icon: <Users className="w-4 h-4" /> },
     { to: '/admin/channels', label: 'Channels', end: false, icon: <Radio className="w-4 h-4" /> },
     { to: '/admin/reports', label: 'Reports', end: false, icon: <Flag className="w-4 h-4" /> },
@@ -155,28 +156,60 @@ export function AdminDashboardPage() {
             ))}
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              ['Registered Users', stats.totalUsers],
-              ['Active Verified Users', stats.activeUsers],
-              ['Total Groups', stats.totalGroups],
-              ['Public Channels', stats.totalChannels],
-              ['Total Messages & Posts', stats.totalMessages],
-              ['Banned Accounts', stats.bannedUsers],
-              ['Banned Groups & Channels', stats.bannedGroupsAndChannels],
-              ['Open Reports', stats.openReports],
-            ].map(([label, val]) => (
-              <div
-                key={String(label)}
-                className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              >
-                <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-                <p className="mt-1.5 text-2xl font-display font-bold tabular-nums text-slate-900 dark:text-white">
-                  {val}
-                </p>
+          <>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              {[
+                ['Registered Users', stats.totalUsers],
+                ['Active Verified Users', stats.activeUsers],
+                ['Total Groups', stats.totalGroups],
+                ['Public Channels', stats.totalChannels],
+                ['Total Messages & Posts', stats.totalMessages],
+                ['Banned Accounts', stats.bannedUsers],
+                ['Banned Groups & Channels', stats.bannedGroupsAndChannels],
+                ['Open Reports', stats.openReports],
+                ['Issued +888 Numbers', stats.virtualNumbersCount ?? 0],
+                ['Active +888 OTPs', stats.activeOtpsCount ?? 0],
+              ].map(([label, val]) => (
+                <div
+                  key={String(label)}
+                  className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                >
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+                  <p className="mt-1.5 text-2xl font-display font-bold tabular-nums text-slate-900 dark:text-white">
+                    {val}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <Link
+              to="/admin/numbers"
+              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-colors ${
+                (stats.activeOtpsCount ?? 0) > 0
+                  ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-300 dark:border-sky-800'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-sky-300'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Unknown Country (+888) Numbers & 6-Digit OTP Console
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {(stats.activeOtpsCount ?? 0) > 0
+                      ? `${stats.activeOtpsCount} active 6-digit OTP request(s) waiting in Admin Console.`
+                      : 'Generate +888 friend numbers and view incoming 6-digit registration/settings OTPs.'}
+                  </p>
+                </div>
               </div>
-            ))}
-          </div>
+              <span className="w-full sm:w-auto sm:min-w-[190px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold text-center shrink-0 transition-colors">
+                Open +888 & OTPs
+              </span>
+            </Link>
+          </>
         )}
 
         {/* Who Can Message Me (Owner Restrictions) */}
@@ -231,18 +264,18 @@ export function AdminDashboardPage() {
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Allowed Usernames Whitelist
               </p>
-              <form onSubmit={addAllowedUsername} className="flex gap-2">
+              <form onSubmit={addAllowedUsername} className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={newAllowedUsername}
                   onChange={(e) => setNewAllowedUsername(e.target.value)}
                   placeholder="Enter username (e.g. syeef)"
-                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
                 />
                 <button
                   type="submit"
                   disabled={savingOwnerMsg || !newAllowedUsername.trim()}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-1.5 shrink-0"
+                  className="w-full sm:w-auto sm:min-w-[150px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <UserPlus className="w-4 h-4" />
                   <span>Add</span>
@@ -312,13 +345,13 @@ export function AdminDashboardPage() {
               value={apkUrlInput}
               onChange={(e) => setApkUrlInput(e.target.value)}
               placeholder="https://example.com/chatboat.apk"
-              className="flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
+              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
             />
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
               <button
                 type="submit"
                 disabled={savingApk}
-                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-medium transition-colors"
+                className="flex-1 sm:flex-initial sm:min-w-[165px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-semibold text-center transition-colors"
               >
                 {savingApk ? 'Saving…' : 'Save Link'}
               </button>
@@ -327,7 +360,7 @@ export function AdminDashboardPage() {
                   type="button"
                   disabled={savingApk}
                   onClick={() => void saveApkLink('')}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium text-slate-700 dark:text-slate-300 transition-colors"
+                  className="flex-1 sm:flex-initial sm:min-w-[100px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium text-slate-700 dark:text-slate-300 text-center transition-colors"
                 >
                   Clear
                 </button>

@@ -8,6 +8,12 @@ import {
   pushRtdbState,
   pushRtdbUpload,
 } from './rtdb.ts';
+import {
+  OWNER_PHONE_FORMATTED,
+  OWNER_PHONE_NORMALIZED,
+  OWNER_USER_ID,
+  UNKNOWN_COUNTRY_CODE,
+} from '../src/lib/phone.ts';
 import type {
   AdminLog,
   Channel,
@@ -24,17 +30,23 @@ import type {
   ReportItem,
   SessionInfo,
   ThemePreference,
+  UnknownNumberOtpRecord,
   UserPrivate,
   UserPublic,
+  VirtualNumberRecord,
 } from '../src/types/chatboat.ts';
 
 export interface StoredUser {
   uid: string;
+  userId: string;
   displayName: string;
   username: string;
   usernameLowercase: string;
   email: string;
   emailLowercase: string;
+  phoneCountryCode: string;
+  phoneNumber: string;
+  phoneNormalized: string;
   passwordHash: string;
   emailVerified: boolean;
   profileSetupComplete: boolean;
@@ -77,6 +89,10 @@ export interface DatabaseState {
   users: Record<string, StoredUser>;
   usernameRegistry: Record<string, string>;
   emailRegistry: Record<string, string>;
+  phoneRegistry: Record<string, string>;
+  userIdRegistry: Record<string, string>;
+  virtualNumbers: Record<string, VirtualNumberRecord>;
+  unknownNumberOtps: Record<string, UnknownNumberOtpRecord>;
   sessions: Record<string, SessionInfo>;
   verificationTokens: Record<string, VerificationTokenRecord>;
   chats: Record<string, Chat>;
@@ -116,6 +132,10 @@ const EMPTY_STATE: DatabaseState = {
   users: {},
   usernameRegistry: {},
   emailRegistry: {},
+  phoneRegistry: {},
+  userIdRegistry: {},
+  virtualNumbers: {},
+  unknownNumberOtps: {},
   sessions: {},
   verificationTokens: {},
   chats: {},
@@ -167,11 +187,15 @@ export function ensureSystemBots(): void {
   const botUsernameLower = botUsername.toLowerCase();
   db.users[CB_NOTIFICATIONS_BOT_UID] = {
     uid: CB_NOTIFICATIONS_BOT_UID,
+    userId: existing?.userId && /^\d{8}$/.test(existing.userId) ? existing.userId : '10000001',
     displayName: existing?.displayName || 'CB Notifications',
     username: botUsername,
     usernameLowercase: botUsernameLower,
     email: 'notifications@chatboat.internal',
     emailLowercase: 'notifications@chatboat.internal',
+    phoneCountryCode: existing?.phoneCountryCode || '',
+    phoneNumber: existing?.phoneNumber || '',
+    phoneNormalized: existing?.phoneNormalized || '',
     passwordHash: '',
     emailVerified: true,
     profileSetupComplete: true,
@@ -203,6 +227,7 @@ export function ensureSystemBots(): void {
       showLastSeen: false,
       showOnlineStatus: false,
       allowGroupInvites: false,
+      showPhoneNumber: false,
     },
     createdAt: existing?.createdAt || now,
     updatedAt: existing?.updatedAt || now,
@@ -211,6 +236,7 @@ export function ensureSystemBots(): void {
 }
 
 ensureSystemBots();
+ensureUserIdentityMigrations();
 
 let writePending = false;
 let writing = false;
@@ -244,6 +270,7 @@ function applyRemoteStateInPlace(remoteDb: Partial<DatabaseState>): void {
   }
   Object.assign(db, merged);
   ensureSystemBots();
+  ensureUserIdentityMigrations();
 }
 
 async function writeLocalCache(serialized: string): Promise<void> {
@@ -414,6 +441,98 @@ export function generateId(prefix = ''): string {
   return prefix ? `${prefix}_${raw}` : raw;
 }
 
+function deterministicEightDigitFallback(uid: string, usedIds: Set<string>): string {
+  let hash = 2166136261;
+  for (let i = 0; i < uid.length; i += 1) {
+    hash ^= uid.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let candidateNum = (hash >>> 0) % 100000000;
+  for (let attempt = 0; attempt < 10000; attempt += 1) {
+    const id = candidateNum.toString().padStart(8, '0');
+    if (id !== OWNER_USER_ID && !usedIds.has(id)) {
+      return id;
+    }
+    candidateNum = (candidateNum + 7919) % 100000000;
+  }
+  return generateUniqueEightDigitUserId();
+}
+
+export function generateUniqueEightDigitUserId(): string {
+  for (let i = 0; i < 200; i += 1) {
+    const buf = crypto.randomBytes(4);
+    const num = (((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0) % 100000000;
+    const candidate = num.toString().padStart(8, '0');
+    if (candidate !== OWNER_USER_ID && !db.userIdRegistry[candidate]) {
+      return candidate;
+    }
+  }
+  for (let n = 10000002; n < 99999999; n += 1) {
+    const candidate = n.toString().padStart(8, '0');
+    if (candidate !== OWNER_USER_ID && !db.userIdRegistry[candidate]) {
+      return candidate;
+    }
+  }
+  return '99999999';
+}
+
+export function generateSixDigitOtp(): string {
+  const buf = crypto.randomBytes(4);
+  const num = 100000 + ((((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0) % 900000);
+  return num.toString();
+}
+
+export function ensureUserIdentityMigrations(): void {
+  if (!db.userIdRegistry || typeof db.userIdRegistry !== 'object') db.userIdRegistry = {};
+  if (!db.phoneRegistry || typeof db.phoneRegistry !== 'object') db.phoneRegistry = {};
+  if (!db.virtualNumbers || typeof db.virtualNumbers !== 'object') db.virtualNumbers = {};
+  if (!db.unknownNumberOtps || typeof db.unknownNumberOtps !== 'object') db.unknownNumberOtps = {};
+
+  const nextUserIdRegistry: Record<string, string> = {};
+  const nextPhoneRegistry: Record<string, string> = {};
+  const usedIds = new Set<string>([OWNER_USER_ID]);
+
+  const ownerEmail = (process.env.OWNER_EMAIL || 'syeef021@gmail.com').trim().toLowerCase();
+  const sortedUsers = Object.values(db.users || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+  for (const u of sortedUsers) {
+    if (!u.privacyPrefs) {
+      u.privacyPrefs = defaultPrivacyPrefs();
+    } else if (typeof u.privacyPrefs.showPhoneNumber !== 'boolean') {
+      u.privacyPrefs.showPhoneNumber = !u.isBot;
+    }
+
+    if (typeof u.phoneCountryCode !== 'string') u.phoneCountryCode = '';
+    if (typeof u.phoneNumber !== 'string') u.phoneNumber = '';
+    if (typeof u.phoneNormalized !== 'string') u.phoneNormalized = '';
+
+    const isOwnerAccount = u.emailLowercase === ownerEmail || Boolean(u.isOwner);
+    if (isOwnerAccount) {
+      u.userId = OWNER_USER_ID;
+      nextUserIdRegistry[OWNER_USER_ID] = u.uid;
+
+      if (!u.phoneNormalized && !nextPhoneRegistry[OWNER_PHONE_NORMALIZED]) {
+        u.phoneCountryCode = UNKNOWN_COUNTRY_CODE;
+        u.phoneNumber = OWNER_PHONE_FORMATTED;
+        u.phoneNormalized = OWNER_PHONE_NORMALIZED;
+      }
+    } else {
+      if (!u.userId || !/^\d{8}$/.test(u.userId) || u.userId === OWNER_USER_ID || usedIds.has(u.userId)) {
+        u.userId = deterministicEightDigitFallback(u.uid, usedIds);
+      }
+      usedIds.add(u.userId);
+      nextUserIdRegistry[u.userId] = u.uid;
+    }
+
+    if (u.phoneNormalized) {
+      nextPhoneRegistry[u.phoneNormalized] = u.uid;
+    }
+  }
+
+  db.userIdRegistry = nextUserIdRegistry;
+  db.phoneRegistry = nextPhoneRegistry;
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -446,16 +565,21 @@ export function defaultPrivacyPrefs(): PrivacyPrefs {
     showLastSeen: true,
     showOnlineStatus: true,
     allowGroupInvites: true,
+    showPhoneNumber: true,
   };
 }
 
 export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
   const isSelfOrOwner = viewerUid === user.uid || (viewerUid ? db.users[viewerUid]?.isOwner : false);
+  const showPhonePublicly = user.privacyPrefs?.showPhoneNumber !== false && Boolean(user.phoneNumber);
   return {
     uid: user.uid,
+    userId: user.userId || '',
     displayName: user.displayName,
     username: user.username,
     usernameLowercase: user.usernameLowercase,
+    phoneNumber: showPhonePublicly ? user.phoneNumber : '',
+    phoneCountryCode: showPhonePublicly ? user.phoneCountryCode : '',
     photoURL: user.photoURL,
     bio: user.bio,
     isVerified: user.isVerified,
@@ -472,14 +596,20 @@ export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
 }
 
 export function toPrivateUser(user: StoredUser): UserPrivate {
+  const showPhonePublicly = user.privacyPrefs?.showPhoneNumber !== false && Boolean(user.phoneNumber);
   return {
     uid: user.uid,
+    userId: user.userId || '',
     displayName: user.displayName,
     username: user.username,
     usernameLowercase: user.usernameLowercase,
     email: user.email,
     emailVerified: user.emailVerified,
     profileSetupComplete: user.profileSetupComplete,
+    phoneNumber: showPhonePublicly ? user.phoneNumber : '',
+    phoneCountryCode: showPhonePublicly ? user.phoneCountryCode : '',
+    ownPhoneNumber: user.phoneNumber || '',
+    ownPhoneCountryCode: user.phoneCountryCode || '',
     photoURL: user.photoURL,
     bio: user.bio,
     isVerified: user.isVerified,
@@ -493,7 +623,10 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
     themePreference: user.themePreference,
     language: user.language,
     notificationPrefs: user.notificationPrefs,
-    privacyPrefs: user.privacyPrefs,
+    privacyPrefs: {
+      ...defaultPrivacyPrefs(),
+      ...user.privacyPrefs,
+    },
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -502,13 +635,35 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
 export const OWNER_EMAIL = (process.env.OWNER_EMAIL || 'syeef021@gmail.com').trim().toLowerCase();
 
 export function syncOwnerPrivilege(user: StoredUser): boolean {
+  let changed = false;
   if (user.emailLowercase === OWNER_EMAIL && !user.isBanned) {
     if (!user.isOwner) {
       user.isOwner = true;
-      return true;
+      changed = true;
+    }
+    if (user.userId !== OWNER_USER_ID) {
+      const occupantUid = db.userIdRegistry[OWNER_USER_ID];
+      if (occupantUid && occupantUid !== user.uid && db.users[occupantUid]) {
+        const replacement = generateUniqueEightDigitUserId();
+        db.users[occupantUid].userId = replacement;
+        db.userIdRegistry[replacement] = occupantUid;
+      }
+      if (user.userId && db.userIdRegistry[user.userId] === user.uid) {
+        delete db.userIdRegistry[user.userId];
+      }
+      user.userId = OWNER_USER_ID;
+      db.userIdRegistry[OWNER_USER_ID] = user.uid;
+      changed = true;
+    }
+    if (!user.phoneNormalized && !db.phoneRegistry[OWNER_PHONE_NORMALIZED]) {
+      user.phoneCountryCode = UNKNOWN_COUNTRY_CODE;
+      user.phoneNumber = OWNER_PHONE_FORMATTED;
+      user.phoneNormalized = OWNER_PHONE_NORMALIZED;
+      db.phoneRegistry[OWNER_PHONE_NORMALIZED] = user.uid;
+      changed = true;
     }
   }
-  return false;
+  return changed;
 }
 
 export function isUserBlockedEitherWay(uidA: string, uidB: string): boolean {

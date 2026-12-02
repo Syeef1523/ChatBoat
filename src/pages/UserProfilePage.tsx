@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { ArrowLeft, Ban, Camera, Copy, Edit3, Flag, Loader2, MessageSquare, Share2, X } from 'lucide-react';
+import { ArrowLeft, Ban, Camera, Copy, Edit3, Flag, Hash, Loader2, MessageSquare, Phone, Share2, X } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useAuth } from '../contexts/AuthContext';
@@ -200,7 +200,7 @@ export function UserProfilePage() {
                 badgeSize={18}
                 nameClassName="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white"
               />
-              <div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -213,6 +213,21 @@ export function UserProfilePage() {
                   <span>@{profile.username}</span>
                   <Copy className="w-3.5 h-3.5" />
                 </button>
+                {profile.userId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyTextToClipboard(profile.userId).then((ok) => {
+                        showToast(ok ? 'User ID copied' : `User ID: ${profile.userId}`, ok ? 'success' : 'info');
+                      });
+                    }}
+                    className="text-xs font-mono text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 inline-flex items-center gap-1"
+                    title="Copy 8-digit User ID"
+                  >
+                    <Hash className="w-3 h-3" />
+                    <span>ID: {profile.userId}</span>
+                  </button>
+                )}
               </div>
               <p
                 className={`text-xs sm:text-sm ${
@@ -233,6 +248,32 @@ export function UserProfilePage() {
           </div>
 
           {profile.isOfficial && <OfficialVerificationNotice />}
+
+          {profile.phoneNumber && (
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-medium text-slate-400 mb-1 flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Phone Number</span>
+                </h3>
+                <p className="text-sm font-mono font-medium text-slate-800 dark:text-slate-200">
+                  {profile.phoneNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void copyTextToClipboard(profile.phoneNumber || '').then((ok) => {
+                    showToast(ok ? 'Phone number copied' : `Phone: ${profile.phoneNumber}`, ok ? 'success' : 'info');
+                  });
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </button>
+            </div>
+          )}
 
           {profile.bio && (
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -391,7 +432,7 @@ export function UserProfilePage() {
               <button
                 type="submit"
                 disabled={savingBot || botPhotoPct !== null}
-                className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium disabled:opacity-50"
+                className="w-full sm:w-auto sm:min-w-[180px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium disabled:opacity-50"
               >
                 {savingBot ? 'Saving...' : 'Save Changes'}
               </button>

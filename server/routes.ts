@@ -11,7 +11,10 @@ import {
   defaultPrivacyPrefs,
   deliverOfficialBotMessage,
   ensureNotificationBotChat,
+  ensureUserIdentityMigrations,
   generateId,
+  generateSixDigitOtp,
+  generateUniqueEightDigitUserId,
   hashPassword,
   IS_SERVERLESS,
   isUserBlockedEitherWay,
@@ -38,7 +41,26 @@ import {
 } from './middleware.ts';
 import { disconnectUserSockets, emitToUser, emitToUsers, signSessionId } from './ws.ts';
 import { fetchRtdbUpload, pushRtdbUpload } from './rtdb.ts';
-import type { Channel, ChannelPost, Chat, Group, GroupMember, GroupMessage, Message } from '../src/types/chatboat.ts';
+import {
+  extractPhoneCandidatesForLogin,
+  formatUnknownLocalDigits,
+  OWNER_PHONE_FORMATTED,
+  OWNER_PHONE_NORMALIZED,
+  OWNER_USER_ID,
+  parsePhoneInput,
+  UNKNOWN_COUNTRY_CODE,
+} from '../src/lib/phone.ts';
+import type {
+  Channel,
+  ChannelPost,
+  Chat,
+  Group,
+  GroupMember,
+  GroupMessage,
+  Message,
+  UnknownNumberOtpRecord,
+  VirtualNumberRecord,
+} from '../src/types/chatboat.ts';
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
 const ALLOWED_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
@@ -154,6 +176,167 @@ export function createApiRouter(): Router {
     });
   });
 
+  function getOwnerUids(): string[] {
+    return Object.values(db.users)
+      .filter((u) => u.isOwner && !u.isBanned)
+      .map((u) => u.uid);
+  }
+
+  function findMatchingActiveOtp(
+    phoneNormalized: string,
+    otpCode: string,
+    purpose?: 'register' | 'settings'
+  ): UnknownNumberOtpRecord | null {
+    const cleanCode = String(otpCode || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) return null;
+    const now = Date.now();
+    const candidates = Object.values(db.unknownNumberOtps || {})
+      .filter(
+        (rec) =>
+          rec.phoneNormalized === phoneNormalized &&
+          !rec.used &&
+          rec.expiresAt > now &&
+          (!purpose || rec.purpose === purpose)
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    for (const rec of candidates) {
+      if (rec.code === cleanCode) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  router.post('/auth/request-phone-otp', async (req: AuthenticatedRequest, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`otp_req:${ip}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes.' });
+      return;
+    }
+
+    ensureUserIdentityMigrations();
+
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const purpose: 'register' | 'settings' = req.body?.purpose === 'settings' ? 'settings' : 'register';
+    const emailInput = String(req.body?.email || '').trim().toLowerCase();
+    const usernameInput = String(req.body?.username || '').trim().toLowerCase();
+    const displayNameInput = String(req.body?.displayName || '').trim();
+
+    if (purpose === 'settings' && !req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const parsed = parsePhoneInput(countryCode, phoneNumberRaw);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    if (!parsed.isUnknownCountry) {
+      res.json({ otpRequired: false, valid: true, formattedNumber: parsed.formatted });
+      return;
+    }
+
+    const isOwnerCaller =
+      Boolean(req.user?.isOwner) ||
+      (purpose === 'register' && emailInput === OWNER_EMAIL);
+
+    if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+      if (isOwnerCaller) {
+        res.json({
+          otpRequired: false,
+          ownerReserved: true,
+          formattedNumber: OWNER_PHONE_FORMATTED,
+        });
+        return;
+      }
+      res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+      return;
+    }
+
+    const existingOwnerUid = db.phoneRegistry[parsed.normalized];
+    if (existingOwnerUid && existingOwnerUid !== req.user?.uid) {
+      res.status(409).json({ error: 'This phone number is already associated with an account.' });
+      return;
+    }
+
+    if (purpose === 'register') {
+      if (emailInput && db.emailRegistry[emailInput]) {
+        res.status(409).json({ error: 'An account with this email address already exists.' });
+        return;
+      }
+      if (usernameInput && db.usernameRegistry[usernameInput]) {
+        res.status(409).json({ error: 'That username is already reserved. Please choose another.' });
+        return;
+      }
+    }
+
+    const vNum = db.virtualNumbers[parsed.normalized];
+    if (!vNum || vNum.status !== 'available') {
+      res.status(400).json({
+        error:
+          'This Unknown Country (+888) number is not valid or has already been used. Request an active +888 number from the ChatBoat Admin.',
+      });
+      return;
+    }
+
+    if (!checkRateLimit(`otp_num:${parsed.normalized}`, 6, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'OTP already requested recently for this number. Please wait a moment.' });
+      return;
+    }
+
+    const now = Date.now();
+    // Mark previous unused OTPs for same number + purpose as used/superseded
+    for (const old of Object.values(db.unknownNumberOtps)) {
+      if (old.phoneNormalized === parsed.normalized && old.purpose === purpose && !old.used) {
+        old.used = true;
+      }
+    }
+
+    const otpId = generateId('otp');
+    const code = generateSixDigitOtp();
+    const requesterParts: string[] = [];
+    if (req.user) {
+      requesterParts.push(`${req.user.displayName} (@${req.user.username})`);
+    } else {
+      if (displayNameInput) requesterParts.push(displayNameInput);
+      if (usernameInput) requesterParts.push(`@${usernameInput}`);
+      if (emailInput) requesterParts.push(emailInput);
+    }
+
+    const otpRecord: UnknownNumberOtpRecord = {
+      otpId,
+      code,
+      phoneNormalized: parsed.normalized,
+      formattedNumber: parsed.formatted,
+      purpose,
+      requestedByUid: req.user?.uid || null,
+      requestedByLabel: requesterParts.join(' · ') || 'New Account Registration',
+      createdAt: now,
+      expiresAt: now + 15 * 60 * 1000,
+      used: false,
+    };
+
+    db.unknownNumberOtps[otpId] = otpRecord;
+    await persistDb();
+
+    const ownerUids = getOwnerUids();
+    if (ownerUids.length > 0) {
+      emitToUsers(ownerUids, 'admin:otp', { otp: otpRecord });
+    }
+
+    res.json({
+      otpRequired: true,
+      otpSent: true,
+      formattedNumber: parsed.formatted,
+      expiresInMinutes: 15,
+      message: 'A 6-digit OTP has been sent to the ChatBoat Admin Panel. Ask the admin for your verification code.',
+    });
+  });
+
   router.post('/auth/register', async (req: AuthenticatedRequest, res) => {
     const ip = req.ip || 'unknown';
     if (!checkRateLimit(`reg:${ip}`, 15, 60 * 60 * 1000)) {
@@ -161,11 +344,16 @@ export function createApiRouter(): Router {
       return;
     }
 
+    ensureUserIdentityMigrations();
+
     const displayName = String(req.body?.displayName || '').trim();
     const email = String(req.body?.email || '').trim();
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
     const confirmPassword = String(req.body?.confirmPassword || '');
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const otpCode = String(req.body?.otpCode || '').trim();
 
     if (displayName.length < 2 || displayName.length > 64) {
       res.status(400).json({ error: 'Display name must be between 2 and 64 characters.' });
@@ -205,15 +393,84 @@ export function createApiRouter(): Router {
       return;
     }
 
+    // Phone number validation & Unknown Country (+888) OTP verification
+    let finalCountryCode = '';
+    let finalPhoneFormatted = '';
+    let finalPhoneNormalized = '';
+    let matchedOtp: UnknownNumberOtpRecord | null = null;
+    let matchedVirtualNumber: VirtualNumberRecord | null = null;
+
+    if (phoneNumberRaw || countryCode) {
+      const parsedPhone = parsePhoneInput(countryCode || '+880', phoneNumberRaw);
+      if (!parsedPhone.ok) {
+        res.status(400).json({ error: parsedPhone.error });
+        return;
+      }
+
+      if (db.phoneRegistry[parsedPhone.normalized]) {
+        res.status(409).json({ error: 'An account with this phone number already exists.' });
+        return;
+      }
+
+      if (parsedPhone.isUnknownCountry) {
+        if (parsedPhone.normalized === OWNER_PHONE_NORMALIZED) {
+          if (!isOwnerEmail) {
+            res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+            return;
+          }
+        } else {
+          const vNum = db.virtualNumbers[parsedPhone.normalized];
+          if (!vNum || vNum.status !== 'available') {
+            res.status(400).json({
+              error:
+                'This Unknown Country (+888) number is not valid or has already been used. Ask the admin to issue a +888 number.',
+            });
+            return;
+          }
+
+          if (!checkRateLimit(`otp_try:${parsedPhone.normalized}`, 10, 15 * 60 * 1000)) {
+            res.status(429).json({ error: 'Too many invalid OTP attempts. Please request a new OTP.' });
+            return;
+          }
+
+          matchedOtp = findMatchingActiveOtp(parsedPhone.normalized, otpCode, 'register');
+          if (!matchedOtp) {
+            res.status(400).json({
+              error: 'Invalid or expired 6-digit OTP. Request a fresh OTP and get the code from the Admin Panel.',
+              code: 'OTP_INVALID',
+            });
+            return;
+          }
+          matchedVirtualNumber = vNum;
+        }
+      }
+
+      finalCountryCode = parsedPhone.countryCode;
+      finalPhoneFormatted = parsedPhone.formatted;
+      finalPhoneNormalized = parsedPhone.normalized;
+    } else if (isOwnerEmail && !db.phoneRegistry[OWNER_PHONE_NORMALIZED]) {
+      finalCountryCode = UNKNOWN_COUNTRY_CODE;
+      finalPhoneFormatted = OWNER_PHONE_FORMATTED;
+      finalPhoneNormalized = OWNER_PHONE_NORMALIZED;
+    } else {
+      res.status(400).json({ error: 'Please enter a valid phone number.' });
+      return;
+    }
+
     const uid = generateId('usr');
+    const assignedUserId = isOwnerEmail ? OWNER_USER_ID : generateUniqueEightDigitUserId();
     const now = Date.now();
     const newUser: StoredUser = {
       uid,
+      userId: assignedUserId,
       displayName,
       username: usernameLowercase,
       usernameLowercase,
       email,
       emailLowercase,
+      phoneCountryCode: finalCountryCode,
+      phoneNumber: finalPhoneFormatted,
+      phoneNormalized: finalPhoneNormalized,
       passwordHash: hashPassword(password),
       emailVerified: true,
       profileSetupComplete: false,
@@ -233,10 +490,24 @@ export function createApiRouter(): Router {
       updatedAt: now,
     };
 
-    // Reserve email and username atomically in registry
+    // Reserve email, username, userId, and phone atomically in registries
     db.users[uid] = newUser;
     db.usernameRegistry[usernameLowercase] = uid;
     db.emailRegistry[emailLowercase] = uid;
+    db.userIdRegistry[assignedUserId] = uid;
+    if (finalPhoneNormalized) {
+      db.phoneRegistry[finalPhoneNormalized] = uid;
+    }
+
+    if (matchedOtp) {
+      matchedOtp.used = true;
+    }
+    if (matchedVirtualNumber) {
+      matchedVirtualNumber.status = 'used';
+      matchedVirtualNumber.assignedToUid = uid;
+      matchedVirtualNumber.assignedUsername = usernameLowercase;
+      matchedVirtualNumber.assignedAt = now;
+    }
 
     const elevated = syncOwnerPrivilege(newUser);
 
@@ -254,7 +525,7 @@ export function createApiRouter(): Router {
     sendOfficialMessage(
       newUser.uid,
       'Welcome to ChatBoat',
-      `Your account @${newUser.username} is ready. Official security alerts and system notices will appear in this chat.`
+      `Your account @${newUser.username} (ID: ${newUser.userId}) is ready. Official security alerts and system notices will appear in this chat.`
     );
 
     if (elevated) {
@@ -290,19 +561,32 @@ export function createApiRouter(): Router {
       return;
     }
 
-    const identifier = String(req.body?.identifier || req.body?.email || '').trim().toLowerCase();
+    ensureUserIdentityMigrations();
+
+    const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
+    const identifier = rawIdentifier.toLowerCase();
+    const cleanUsernameIdentifier = identifier.replace(/^@+/, '');
     const password = String(req.body?.password || '');
 
     if (!identifier || !password) {
-      res.status(400).json({ error: 'Email or username and password are required.' });
+      res.status(400).json({ error: 'Email, username, or phone number and password are required.' });
       return;
     }
 
-    const uid = db.emailRegistry[identifier] || db.usernameRegistry[identifier];
+    let uid = db.emailRegistry[identifier] || db.usernameRegistry[cleanUsernameIdentifier];
+    if (!uid) {
+      const phoneCandidates = extractPhoneCandidatesForLogin(rawIdentifier);
+      for (const cand of phoneCandidates) {
+        if (db.phoneRegistry[cand]) {
+          uid = db.phoneRegistry[cand];
+          break;
+        }
+      }
+    }
     const user = uid ? db.users[uid] : undefined;
 
     if (!user || !verifyPassword(password, user.passwordHash)) {
-      res.status(401).json({ error: 'Invalid credentials. Please check your email/username and password.' });
+      res.status(401).json({ error: 'Invalid credentials. Please check your email/username/phone and password.' });
       return;
     }
 
@@ -456,6 +740,12 @@ export function createApiRouter(): Router {
     const uid = req.user!.uid;
     delete db.usernameRegistry[req.user!.usernameLowercase];
     delete db.emailRegistry[req.user!.emailLowercase];
+    if (req.user!.userId && db.userIdRegistry[req.user!.userId] === uid) {
+      delete db.userIdRegistry[req.user!.userId];
+    }
+    if (req.user!.phoneNormalized && db.phoneRegistry[req.user!.phoneNormalized] === uid) {
+      delete db.phoneRegistry[req.user!.phoneNormalized];
+    }
     for (const [sid, sess] of Object.entries(db.sessions)) {
       if (sess.uid === uid) delete db.sessions[sid];
     }
@@ -756,11 +1046,106 @@ export function createApiRouter(): Router {
     }
 
     if (privacyPrefs && typeof privacyPrefs === 'object') {
-      user.privacyPrefs = { ...user.privacyPrefs, ...privacyPrefs };
+      user.privacyPrefs = { ...defaultPrivacyPrefs(), ...user.privacyPrefs, ...privacyPrefs };
     }
 
     user.updatedAt = Date.now();
     await persistDb();
+    emitToUsers(Object.keys(db.users), 'user:updated', {
+      user: toPublicUser(user),
+    });
+    res.json({ user: toPrivateUser(user) });
+  });
+
+  router.post('/users/me/phone', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    ensureUserIdentityMigrations();
+    const user = req.user!;
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const otpCode = String(req.body?.otpCode || '').trim();
+
+    const parsed = parsePhoneInput(countryCode, phoneNumberRaw);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    if (user.phoneNormalized === parsed.normalized) {
+      user.phoneCountryCode = parsed.countryCode;
+      user.phoneNumber = parsed.formatted;
+      user.updatedAt = Date.now();
+      await persistDb();
+      res.json({ user: toPrivateUser(user) });
+      return;
+    }
+
+    const existingOwnerUid = db.phoneRegistry[parsed.normalized];
+    if (existingOwnerUid && existingOwnerUid !== user.uid) {
+      res.status(409).json({ error: 'This phone number is already used by another ChatBoat account.' });
+      return;
+    }
+
+    let matchedOtp: UnknownNumberOtpRecord | null = null;
+    let matchedVirtualNumber: VirtualNumberRecord | null = null;
+
+    if (parsed.isUnknownCountry) {
+      if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+        if (!user.isOwner) {
+          res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+          return;
+        }
+      } else {
+        const vNum = db.virtualNumbers[parsed.normalized];
+        if (!vNum || vNum.status !== 'available') {
+          res.status(400).json({
+            error:
+              'This Unknown Country (+888) number is not valid or has already been claimed. Request an active +888 number from the ChatBoat Admin.',
+          });
+          return;
+        }
+
+        if (!checkRateLimit(`otp_try:${parsed.normalized}`, 10, 15 * 60 * 1000)) {
+          res.status(429).json({ error: 'Too many invalid OTP attempts. Please request a fresh OTP.' });
+          return;
+        }
+
+        matchedOtp = findMatchingActiveOtp(parsed.normalized, otpCode, 'settings');
+        if (!matchedOtp) {
+          res.status(400).json({
+            error: 'Invalid or expired 6-digit OTP. Request an OTP and get the code from the Admin Panel.',
+            code: 'OTP_INVALID',
+          });
+          return;
+        }
+        matchedVirtualNumber = vNum;
+      }
+    }
+
+    if (user.phoneNormalized && db.phoneRegistry[user.phoneNormalized] === user.uid) {
+      delete db.phoneRegistry[user.phoneNormalized];
+    }
+
+    const now = Date.now();
+    user.phoneCountryCode = parsed.countryCode;
+    user.phoneNumber = parsed.formatted;
+    user.phoneNormalized = parsed.normalized;
+    user.updatedAt = now;
+    db.phoneRegistry[parsed.normalized] = user.uid;
+
+    if (matchedOtp) {
+      matchedOtp.used = true;
+    }
+    if (matchedVirtualNumber) {
+      matchedVirtualNumber.status = 'used';
+      matchedVirtualNumber.assignedToUid = user.uid;
+      matchedVirtualNumber.assignedUsername = user.usernameLowercase;
+      matchedVirtualNumber.assignedAt = now;
+    }
+
+    await persistDb();
+    emitToUsers(Object.keys(db.users), 'user:updated', {
+      user: toPublicUser(user),
+    });
     res.json({ user: toPrivateUser(user) });
   });
 
@@ -861,8 +1246,9 @@ export function createApiRouter(): Router {
   });
 
   router.get('/users/:uid', (req: AuthenticatedRequest, res) => {
-    const uid = String(req.params.uid || '');
-    const user = db.users[uid];
+    const rawId = String(req.params.uid || '').trim();
+    const resolvedUid = /^\d{8}$/.test(rawId) && db.userIdRegistry[rawId] ? db.userIdRegistry[rawId] : rawId;
+    const user = db.users[resolvedUid];
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
       return;
@@ -2762,12 +3148,13 @@ export function createApiRouter(): Router {
               return (
                 u.usernameLowercase.includes(rawQ) ||
                 u.displayName.toLowerCase().includes(rawQ) ||
-                u.uid.toLowerCase() === rawQ
+                u.uid.toLowerCase() === rawQ ||
+                (u.userId && u.userId === rawQ)
               );
             })
             .sort((a, b) => {
-              const aExact = a.usernameLowercase === rawQ ? 1 : 0;
-              const bExact = b.usernameLowercase === rawQ ? 1 : 0;
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
               if (aExact !== bExact) return bExact - aExact;
               return Number(b.isVerified) - Number(a.isVerified);
             })
@@ -2904,6 +3291,11 @@ export function createApiRouter(): Router {
       Object.values(db.messages).reduce((s, l) => s + l.length, 0) +
       Object.values(db.groupMessages).reduce((s, l) => s + l.length, 0) +
       Object.values(db.channelPosts).reduce((s, l) => s + l.length, 0);
+    const now = Date.now();
+    const virtualNumbersCount = Object.values(db.virtualNumbers || {}).filter((v) => v.status !== 'revoked').length;
+    const activeOtpsCount = Object.values(db.unknownNumberOtps || {}).filter(
+      (o) => !o.used && o.expiresAt > now
+    ).length;
 
     res.json({
       stats: {
@@ -2917,8 +3309,161 @@ export function createApiRouter(): Router {
           groups.filter((g) => g.isBanned).length + channels.filter((c) => c.isBanned).length,
         openReports: db.reports.filter((r) => r.status === 'open').length,
         apkDownloadUrl: db.apkDownloadUrl || '',
+        virtualNumbersCount,
+        activeOtpsCount,
       },
     });
+  });
+
+  router.get('/admin/virtual-numbers', requireOwner, (_req, res) => {
+    ensureUserIdentityMigrations();
+    const now = Date.now();
+    const virtualNumbers = Object.values(db.virtualNumbers || {})
+      .filter((v) => v.status !== 'revoked')
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const otps = Object.values(db.unknownNumberOtps || {})
+      .filter((o) => now - o.createdAt <= 24 * 60 * 60 * 1000)
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    res.json({
+      ownerNumber: OWNER_PHONE_FORMATTED,
+      virtualNumbers,
+      otps,
+    });
+  });
+
+  router.post('/admin/virtual-numbers', requireOwner, async (req: AuthenticatedRequest, res) => {
+    ensureUserIdentityMigrations();
+    const rawLocalDigits = String(req.body?.localDigits || '').replace(/\D/g, '');
+    const note = String(req.body?.note || '').trim().slice(0, 80);
+    const randomMode = Boolean(req.body?.random) || !rawLocalDigits;
+    const count = randomMode ? Math.min(Math.max(Number(req.body?.count) || 1, 1), 10) : 1;
+
+    const created: VirtualNumberRecord[] = [];
+    const now = Date.now();
+
+    if (!randomMode) {
+      const parsed = parsePhoneInput(UNKNOWN_COUNTRY_CODE, rawLocalDigits);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+        res.status(400).json({ error: '+888 000 000 is already permanently reserved for the Owner.' });
+        return;
+      }
+      if (db.phoneRegistry[parsed.normalized]) {
+        res.status(409).json({ error: `${parsed.formatted} is already claimed by an existing user.` });
+        return;
+      }
+      const existing = db.virtualNumbers[parsed.normalized];
+      if (existing && existing.status !== 'revoked') {
+        res.status(409).json({ error: `${parsed.formatted} already exists (${existing.status}).` });
+        return;
+      }
+
+      const rec: VirtualNumberRecord = {
+        numberNormalized: parsed.normalized,
+        formattedNumber: parsed.formatted,
+        note,
+        status: 'available',
+        createdBy: req.user!.uid,
+        createdAt: now,
+        assignedToUid: null,
+        assignedAt: null,
+      };
+      db.virtualNumbers[parsed.normalized] = rec;
+      created.push(rec);
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        let local = '';
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          const code = generateSixDigitOtp();
+          const norm = `${UNKNOWN_COUNTRY_CODE}${code}`;
+          if (
+            norm !== OWNER_PHONE_NORMALIZED &&
+            !db.phoneRegistry[norm] &&
+            (!db.virtualNumbers[norm] || db.virtualNumbers[norm].status === 'revoked')
+          ) {
+            local = code;
+            break;
+          }
+        }
+        if (!local) continue;
+        const norm = `${UNKNOWN_COUNTRY_CODE}${local}`;
+        const formatted = `${UNKNOWN_COUNTRY_CODE} ${formatUnknownLocalDigits(local)}`;
+        const rec: VirtualNumberRecord = {
+          numberNormalized: norm,
+          formattedNumber: formatted,
+          note,
+          status: 'available',
+          createdBy: req.user!.uid,
+          createdAt: now + i,
+          assignedToUid: null,
+          assignedAt: null,
+        };
+        db.virtualNumbers[norm] = rec;
+        created.push(rec);
+      }
+    }
+
+    if (created.length === 0) {
+      res.status(500).json({ error: 'Could not generate a unique +888 number. Please retry.' });
+      return;
+    }
+
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'VIRTUAL_NUMBER_CREATED',
+      targetType: 'system',
+      targetId: created.map((c) => c.numberNormalized).join(','),
+      targetLabel: created.map((c) => c.formattedNumber).join(', '),
+      details: `Issued ${created.length} Unknown Country (+888) number(s)${note ? ` (${note})` : ''}`,
+    });
+
+    await persistDb();
+    res.status(201).json({ created });
+  });
+
+  router.delete('/admin/virtual-numbers/:numberNormalized', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const key = decodeURIComponent(String(req.params.numberNormalized || ''));
+    const rec = db.virtualNumbers[key];
+    if (!rec) {
+      res.status(404).json({ error: 'Number not found.' });
+      return;
+    }
+    if (rec.status === 'used') {
+      res.status(400).json({ error: 'This number has already been claimed by an account and cannot be revoked.' });
+      return;
+    }
+    rec.status = 'revoked';
+    for (const otp of Object.values(db.unknownNumberOtps || {})) {
+      if (otp.phoneNormalized === key && !otp.used) {
+        otp.used = true;
+      }
+    }
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'VIRTUAL_NUMBER_REVOKED',
+      targetType: 'system',
+      targetId: key,
+      targetLabel: rec.formattedNumber,
+      details: `Revoked unused +888 number ${rec.formattedNumber}`,
+    });
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.delete('/admin/virtual-numbers/otps/:otpId', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const otpId = String(req.params.otpId || '');
+    if (db.unknownNumberOtps?.[otpId]) {
+      delete db.unknownNumberOtps[otpId];
+      await persistDb();
+    }
+    res.json({ ok: true });
   });
 
   router.patch('/admin/apk-link', requireOwner, async (req: AuthenticatedRequest, res) => {
@@ -2996,7 +3541,9 @@ export function createApiRouter(): Router {
           !q ||
           u.usernameLowercase.includes(q) ||
           u.displayName.toLowerCase().includes(q) ||
-          u.emailLowercase.includes(q)
+          u.emailLowercase.includes(q) ||
+          (u.userId && u.userId.includes(q)) ||
+          (u.phoneNumber && u.phoneNumber.toLowerCase().includes(q))
       )
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((u) => toPrivateUser(u));

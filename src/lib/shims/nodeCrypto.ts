@@ -190,8 +190,26 @@ export function createCipheriv() {
   throw new Error('createCipheriv unavailable in static HTML runtime');
 }
 
+export function randomInt(min: number, max?: number): number {
+  const lo = max === undefined ? 0 : Math.ceil(min);
+  const hi = max === undefined ? Math.floor(min) : Math.floor(max);
+  const range = hi - lo;
+  if (range <= 0) {
+    throw new RangeError('max must be strictly greater than min');
+  }
+  const maxUnbiased = Math.floor(0x100000000 / range) * range;
+  while (true) {
+    const b = randomBytes(4);
+    const val = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    if (val < maxUnbiased) {
+      return lo + (val % range);
+    }
+  }
+}
+
 const cryptoShim = {
   randomBytes,
+  randomInt,
   scryptSync,
   createHmac,
   timingSafeEqual,

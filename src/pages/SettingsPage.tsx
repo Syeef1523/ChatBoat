@@ -4,6 +4,8 @@ import {
   Ban,
   Bell,
   Camera,
+  Check,
+  Copy,
   Globe,
   Info,
   KeyRound,
@@ -15,8 +17,10 @@ import {
   Monitor,
   Moon,
   Palette,
+  Phone,
   Settings as SettingsIcon,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Trash2,
   User,
@@ -25,6 +29,13 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
+import {
+  COUNTRY_CODES,
+  OWNER_PHONE_NORMALIZED,
+  parsePhoneInput,
+  splitStoredPhone,
+  UNKNOWN_COUNTRY_CODE,
+} from '../lib/phone';
 import type { SessionInfo, ThemePreference, UserPrivate, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
@@ -59,6 +70,15 @@ export function SettingsPage() {
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Add / Change Phone Number
+  const initialPhone = splitStoredPhone(user?.ownPhoneNumber, user?.ownPhoneCountryCode);
+  const [phoneCountryCode, setPhoneCountryCode] = useState(initialPhone.countryCode);
+  const [phoneLocalInput, setPhoneLocalInput] = useState(initialPhone.localNumber);
+  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
+  const [phoneOtpCode, setPhoneOtpCode] = useState('');
+  const [requestingPhoneOtp, setRequestingPhoneOtp] = useState(false);
+  const [savingPhone, setSavingPhone] = useState(false);
+
   // Security: Change password & Change email
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -79,8 +99,13 @@ export function SettingsPage() {
       setUsernameInput(user.username);
       setBio(user.bio);
       setPhotoURL(user.photoURL);
+      const parsed = splitStoredPhone(user.ownPhoneNumber, user.ownPhoneCountryCode);
+      setPhoneCountryCode(parsed.countryCode);
+      setPhoneLocalInput(parsed.localNumber);
+      setPhoneOtpSent(false);
+      setPhoneOtpCode('');
     }
-  }, [user]);
+  }, [user?.uid, user?.displayName, user?.username, user?.bio, user?.photoURL, user?.ownPhoneNumber, user?.ownPhoneCountryCode]);
 
   useEffect(() => {
     if (section === 'blocked') {
@@ -95,6 +120,92 @@ export function SettingsPage() {
   }, [section]);
 
   if (!user) return null;
+
+  const selectedCountry = COUNTRY_CODES.find((c) => c.code === phoneCountryCode) || COUNTRY_CODES[0];
+  const parsedPhonePreview = parsePhoneInput(phoneCountryCode, phoneLocalInput);
+  const isOwnerReservedNumber =
+    user.isOwner && parsedPhonePreview.ok && parsedPhonePreview.normalized === OWNER_PHONE_NORMALIZED;
+  const requiresUnknownOtp = phoneCountryCode === UNKNOWN_COUNTRY_CODE && !isOwnerReservedNumber;
+
+  const copyText = async (val: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast(label, 'success');
+    } catch {
+      showToast('Could not copy to clipboard.', 'error');
+    }
+  };
+
+  const requestPhoneOtp = async () => {
+    const parsed = parsePhoneInput(phoneCountryCode, phoneLocalInput);
+    if (!parsed.ok) {
+      showToast(parsed.error, 'error');
+      return;
+    }
+    setRequestingPhoneOtp(true);
+    try {
+      const res = await apiFetch<{ otpRequired?: boolean; otpSent?: boolean }>('/api/auth/request-phone-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          countryCode: phoneCountryCode,
+          phoneNumber: phoneLocalInput,
+          purpose: 'settings',
+          displayName: user.displayName,
+          email: user.email,
+          username: user.username,
+        }),
+      });
+      if (res.otpRequired && res.otpSent) {
+        setPhoneOtpSent(true);
+        showToast('6-digit OTP sent to Admin Panel!', 'success');
+      } else {
+        setPhoneOtpSent(false);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to request OTP', 'error');
+    } finally {
+      setRequestingPhoneOtp(false);
+    }
+  };
+
+  const handleSavePhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parsePhoneInput(phoneCountryCode, phoneLocalInput);
+    if (!parsed.ok) {
+      showToast(parsed.error, 'error');
+      return;
+    }
+
+    if (requiresUnknownOtp && !phoneOtpSent) {
+      await requestPhoneOtp();
+      return;
+    }
+
+    if (requiresUnknownOtp && !/^\d{6}$/.test(phoneOtpCode.trim())) {
+      showToast('Please enter the 6-digit OTP sent to the Admin Panel.', 'error');
+      return;
+    }
+
+    setSavingPhone(true);
+    try {
+      const res = await apiFetch<{ user: UserPrivate }>('/api/users/me/phone', {
+        method: 'POST',
+        body: JSON.stringify({
+          countryCode: phoneCountryCode,
+          phoneNumber: phoneLocalInput,
+          otpCode: requiresUnknownOtp ? phoneOtpCode.trim() : undefined,
+        }),
+      });
+      setUser(res.user);
+      setPhoneOtpSent(false);
+      setPhoneOtpCode('');
+      showToast('Phone number updated!', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update phone number', 'error');
+    } finally {
+      setSavingPhone(false);
+    }
+  };
 
   const updateMe = async (patch: Record<string, unknown>, successMsg?: string) => {
     const res = await apiFetch<{ user: UserPrivate }>('/api/users/me', {
@@ -228,22 +339,73 @@ export function SettingsPage() {
                   </div>
                 </div>
                 {user.isOfficial && <OfficialVerificationNotice />}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="text-xs text-slate-400 mb-1">User ID</p>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
+                        {user.userId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(user.userId, 'User ID copied!')}
+                        className="p-1 rounded-md text-slate-400 hover:text-sky-600"
+                        title="Copy User ID"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400 mb-1">Phone Number</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {user.ownPhoneNumber ? (
+                        <>
+                          <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
+                            {user.ownPhoneNumber}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyText(user.ownPhoneNumber || '', 'Phone number copied!')}
+                            className="p-1 rounded-md text-slate-400 hover:text-sky-600"
+                            title="Copy phone number"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          {user.privacyPrefs.showPhoneNumber === false && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-500">
+                              Hidden from public
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSection('edit')}
+                          className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                        >
+                          + Add Phone Number
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
                 {user.bio && (
                   <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
                     <p className="text-xs text-slate-400 mb-1">Bio</p>
                     <p className="text-sm text-slate-700 dark:text-slate-300 break-words">{user.bio}</p>
                   </div>
                 )}
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-3">
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
                   <button
                     onClick={() => setSection('edit')}
-                    className="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-medium"
+                    className="w-full sm:w-auto sm:min-w-[160px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium text-center"
                   >
                     Edit Profile
                   </button>
                   <Link
                     to={`/u/${user.username}`}
-                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                    className="w-full sm:w-auto sm:min-w-[170px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium text-center"
                   >
                     View Public Profile
                   </Link>
@@ -252,96 +414,241 @@ export function SettingsPage() {
             )}
 
             {section === 'edit' && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setSavingProfile(true);
-                  try {
-                    const payload: Record<string, unknown> = { displayName, bio, photoURL };
-                    if (user.isOwner && usernameInput.trim().toLowerCase() !== user.usernameLowercase) {
-                      payload.username = usernameInput.trim();
+              <div className="space-y-8">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSavingProfile(true);
+                    try {
+                      const payload: Record<string, unknown> = { displayName, bio, photoURL };
+                      if (user.isOwner && usernameInput.trim().toLowerCase() !== user.usernameLowercase) {
+                        payload.username = usernameInput.trim();
+                      }
+                      await updateMe(payload, 'Profile updated!');
+                      setSection('profile');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Save failed', 'error');
+                    } finally {
+                      setSavingProfile(false);
                     }
-                    await updateMe(payload, 'Profile updated!');
-                    setSection('profile');
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : 'Save failed', 'error');
-                  } finally {
-                    setSavingProfile(false);
-                  }
-                }}
-                className="space-y-4"
-              >
-                <h2 className="text-lg font-semibold">Edit Profile</h2>
-                <div className="flex items-center gap-4">
-                  <Avatar src={photoURL} name={displayName} size="lg" />
-                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm font-medium cursor-pointer">
-                    {uploadPct !== null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
-                    <span>{uploadPct !== null ? `Uploading ${uploadPct}%` : 'Change Photo'}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void handleAvatarUpload(f);
-                      }}
-                    />
-                  </label>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-1">Display Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-sm font-medium">Username</label>
-                    <span className="text-xs text-slate-400">
-                      {user.isOwner ? 'Owner privilege: 4–32 chars (A–Z, 0–9, _)' : 'Fixed 6-character username'}
-                    </span>
+                  }}
+                  className="space-y-4"
+                >
+                  <h2 className="text-lg font-semibold">Edit Profile</h2>
+                  <div className="flex items-center gap-4">
+                    <Avatar src={photoURL} name={displayName} size="lg" />
+                    <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm font-medium cursor-pointer">
+                      {uploadPct !== null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                      <span>{uploadPct !== null ? `Uploading ${uploadPct}%` : 'Change Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleAvatarUpload(f);
+                        }}
+                      />
+                    </label>
                   </div>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-sm">@</span>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Display Name</label>
                     <input
                       type="text"
-                      value={usernameInput}
-                      disabled={!user.isOwner}
-                      minLength={user.isOwner ? 4 : 6}
-                      maxLength={user.isOwner ? 32 : 6}
-                      onChange={(e) => setUsernameInput(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
-                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono disabled:opacity-60"
+                      required
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                     />
                   </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-1">Bio</label>
-                  <textarea
-                    rows={3}
-                    maxLength={280}
-                    value={bio}
-                    onChange={(e) => setBio(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="px-5 py-2.5 rounded-xl bg-sky-600 text-white text-sm font-medium"
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-sm font-medium">Username</label>
+                      <span className="text-xs text-slate-400">
+                        {user.isOwner ? 'Owner privilege: 4–32 chars (A–Z, 0–9, _)' : 'Fixed 6-character username'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-sm">@</span>
+                      <input
+                        type="text"
+                        value={usernameInput}
+                        disabled={!user.isOwner}
+                        minLength={user.isOwner ? 4 : 6}
+                        maxLength={user.isOwner ? 32 : 6}
+                        onChange={(e) => setUsernameInput(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
+                        className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Bio</label>
+                    <textarea
+                      rows={3}
+                      maxLength={280}
+                      value={bio}
+                      onChange={(e) => setBio(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="w-full sm:w-auto sm:min-w-[190px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium text-center disabled:opacity-50"
+                  >
+                    {savingProfile ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </form>
+
+                {/* Add / Change Phone Number */}
+                <form
+                  onSubmit={handleSavePhone}
+                  className="pt-6 border-t border-slate-100 dark:border-slate-800 space-y-4"
                 >
-                  {savingProfile ? 'Saving...' : 'Save Changes'}
-                </button>
-              </form>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-semibold flex items-center gap-2">
+                        <Phone className="w-4 h-4 text-sky-600" />
+                        <span>{user.ownPhoneNumber ? 'Change Phone Number' : 'Add Phone Number'}</span>
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {user.ownPhoneNumber
+                          ? `Current number: ${user.ownPhoneNumber}. You can use your phone number to sign in.`
+                          : 'Add a phone number so you can log in with it and optionally show it on your profile.'}
+                      </p>
+                    </div>
+                    <span className="text-xs text-slate-400">
+                      Ex: {selectedCountry.code} {selectedCountry.example}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      aria-label="Country code"
+                      value={phoneCountryCode}
+                      onChange={(e) => {
+                        setPhoneCountryCode(e.target.value);
+                        setPhoneOtpSent(false);
+                        setPhoneOtpCode('');
+                      }}
+                      className="sm:w-[44%] px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.isUnknown ? `${c.code} · Unknown Country` : `${c.code} · ${c.name}`}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      required
+                      value={phoneLocalInput}
+                      onChange={(e) => {
+                        setPhoneLocalInput(e.target.value);
+                        setPhoneOtpSent(false);
+                        setPhoneOtpCode('');
+                      }}
+                      placeholder={selectedCountry.example}
+                      className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
+                    />
+                  </div>
+
+                  {phoneCountryCode === UNKNOWN_COUNTRY_CODE && (
+                    <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Unknown Country (+888) Number</span>
+                      </div>
+                      <p>
+                        {isOwnerReservedNumber
+                          ? 'Owner reserved number (+888 000 000) detected — no friend OTP required.'
+                          : 'Only Admin-issued +888 numbers work. A 6-digit verification OTP will be sent to the Admin Panel.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {requiresUnknownOtp && phoneOtpSent && (
+                    <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
+                          <KeyRound className="w-3.5 h-3.5 text-sky-600" />
+                          <span>Enter 6-Digit Admin OTP</span>
+                        </label>
+                        <button
+                          type="button"
+                          disabled={requestingPhoneOtp}
+                          onClick={() => void requestPhoneOtp()}
+                          className="text-xs font-medium text-sky-700 dark:text-sky-300 hover:underline disabled:opacity-50"
+                        >
+                          {requestingPhoneOtp ? 'Sending...' : 'Resend OTP'}
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={phoneOtpCode}
+                        onChange={(e) => setPhoneOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="6-digit OTP from Admin Panel"
+                        className="w-full px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sm font-mono tracking-widest"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingPhone || requestingPhoneOtp}
+                    className="w-full sm:w-auto sm:min-w-[190px] px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-sky-600 hover:opacity-90 text-white text-sm font-medium inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>
+                      {requestingPhoneOtp
+                        ? 'Sending OTP to Admin...'
+                        : savingPhone
+                          ? 'Saving Number...'
+                          : requiresUnknownOtp && !phoneOtpSent
+                            ? 'Send OTP to Admin & Verify'
+                            : requiresUnknownOtp && phoneOtpSent
+                              ? 'Verify OTP & Save Number'
+                              : user.ownPhoneNumber
+                                ? 'Update Phone Number'
+                                : 'Add Phone Number'}
+                    </span>
+                  </button>
+                </form>
+              </div>
             )}
 
             {section === 'privacy' && (
               <div className="space-y-6">
                 <div className="space-y-3">
                   <h2 className="text-lg font-semibold">Privacy Controls</h2>
+                  <label className="flex items-center justify-between py-2">
+                    <div>
+                      <span className="text-sm block">Show Phone Number on Public Profile</span>
+                      <span className="text-xs text-slate-400">
+                        {user.privacyPrefs.showPhoneNumber !== false
+                          ? 'Others can see your phone number on your profile.'
+                          : 'Your phone number is hidden from other users.'}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={user.privacyPrefs.showPhoneNumber !== false}
+                      onChange={() =>
+                        void updateMe(
+                          {
+                            privacyPrefs: {
+                              ...user.privacyPrefs,
+                              showPhoneNumber: !(user.privacyPrefs.showPhoneNumber !== false),
+                            },
+                          },
+                          'Phone visibility updated.'
+                        )
+                      }
+                    />
+                  </label>
                   <label className="flex items-center justify-between py-2">
                     <span className="text-sm">Show Online Status</span>
                     <input
@@ -421,7 +728,10 @@ export function SettingsPage() {
                     placeholder="New password (8+ characters)"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                   />
-                  <button type="submit" className="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-medium">
+                  <button
+                    type="submit"
+                    className="w-full sm:w-auto sm:min-w-[180px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium text-center"
+                  >
                     Update Password
                   </button>
                 </form>
@@ -465,7 +775,10 @@ export function SettingsPage() {
                       placeholder="Confirm current password"
                       className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                     />
-                    <button type="submit" className="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-medium">
+                    <button
+                      type="submit"
+                      className="w-full sm:w-auto sm:min-w-[180px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium text-center"
+                    >
                       Update Email
                     </button>
                   </form>
@@ -648,7 +961,7 @@ export function SettingsPage() {
                   <button
                     onClick={() => setDeleteConfirmOpen(true)}
                     disabled={!deletePass}
-                    className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-medium disabled:opacity-40"
+                    className="w-full sm:w-auto sm:min-w-[220px] px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-medium disabled:opacity-40"
                   >
                     Delete Account Permanently
                   </button>

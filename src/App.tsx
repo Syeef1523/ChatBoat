@@ -22,6 +22,7 @@ import { ChannelPage } from './pages/ChannelPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AdminUsersPage } from './pages/AdminUsersPage';
+import { AdminNumbersPage } from './pages/AdminNumbersPage';
 import { AdminGroupsPage } from './pages/AdminGroupsPage';
 import { AdminChannelsPage } from './pages/AdminChannelsPage';
 import { AdminReportsPage } from './pages/AdminReportsPage';
@@ -125,6 +126,7 @@ export default function App() {
                 {/* Owner Admin Console */}
                 <Route path="/admin" element={<AdminDashboardPage />} />
                 <Route path="/admin/users" element={<AdminUsersPage />} />
+                <Route path="/admin/numbers" element={<AdminNumbersPage />} />
                 <Route path="/admin/groups" element={<AdminGroupsPage />} />
                 <Route path="/admin/channels" element={<AdminChannelsPage />} />
                 <Route path="/admin/reports" element={<AdminReportsPage />} />

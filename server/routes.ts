@@ -15,21 +15,28 @@ import {
   generateId,
   generateSixDigitOtp,
   generateUniqueEightDigitUserId,
+  generateUniqueTenDigitEntityId,
+  getActiveStoriesForUser,
   hashPassword,
   IS_SERVERLESS,
   isUserBlockedEitherWay,
+  isUserEffectivelyOnline,
   isValidEntityUsername,
   isValidOwnerUsername,
   isValidUsernameForUser,
   OWNER_EMAIL,
   persistDb,
+  PRESENCE_ONLINE_TTL_MS,
+  pruneAllExpiredStories,
   recordAdminLog,
+  STORY_TTL_MS,
   syncOwnerPrivilege,
   toPrivateUser,
   toPublicUser,
   UPLOADS_DIR,
   verifyPassword,
   type StoredChannelPost,
+  type StoredStory,
   type StoredUser,
 } from './store.ts';
 import {
@@ -39,7 +46,7 @@ import {
   requireVerified,
   type AuthenticatedRequest,
 } from './middleware.ts';
-import { disconnectUserSockets, emitToUser, emitToUsers, signSessionId } from './ws.ts';
+import { broadcastPresence, disconnectUserSockets, emitToUser, emitToUsers, signSessionId } from './ws.ts';
 import { fetchRtdbUpload, pushRtdbUpload } from './rtdb.ts';
 import {
   extractPhoneCandidatesForLogin,
@@ -51,13 +58,17 @@ import {
   UNKNOWN_COUNTRY_CODE,
 } from '../src/lib/phone.ts';
 import type {
+  BuiltinCategoryKind,
   Channel,
   ChannelPost,
   Chat,
+  ChatCategory,
   Group,
   GroupMember,
   GroupMessage,
   Message,
+  StoryFeedGroup,
+  StoryItem,
   UnknownNumberOtpRecord,
   VirtualNumberRecord,
 } from '../src/types/chatboat.ts';
@@ -486,6 +497,7 @@ export function createApiRouter(): Router {
       language: 'en',
       notificationPrefs: defaultNotificationPrefs(),
       privacyPrefs: defaultPrivacyPrefs(),
+      chatCategories: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -519,6 +531,7 @@ export function createApiRouter(): Router {
       ip: String(req.ip || '127.0.0.1'),
       createdAt: now,
       lastActiveAt: now,
+      isOnline: true,
     };
 
     ensureNotificationBotChat(newUser.uid);
@@ -612,6 +625,7 @@ export function createApiRouter(): Router {
       ip: String(req.ip || '127.0.0.1'),
       createdAt: now,
       lastActiveAt: now,
+      isOnline: true,
     };
 
     await persistDb();
@@ -625,15 +639,64 @@ export function createApiRouter(): Router {
       delete db.sessions[req.sessionId];
     }
     if (req.user) {
-      const hasOtherSessions = Object.values(db.sessions).some((s) => s.uid === req.user!.uid);
-      if (!hasOtherSessions) {
+      const now = Date.now();
+      const hasActiveOtherSession = Object.values(db.sessions).some(
+        (s) =>
+          s.uid === req.user!.uid &&
+          s.isOnline === true &&
+          now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+      );
+      if (!hasActiveOtherSession) {
         req.user.isOnline = false;
-        req.user.lastSeen = Date.now();
+        req.user.lastSeen = now;
+        broadcastPresence(req.user.uid, false, now);
       }
     }
     await persistDb();
     res.clearCookie('cb_session', { path: '/' });
     res.json({ ok: true });
+  });
+
+  router.post('/users/me/presence', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const online = req.body?.online !== false;
+    const now = Date.now();
+    const wasOnline = isUserEffectivelyOnline(user, now);
+
+    if (req.sessionId && db.sessions[req.sessionId]) {
+      db.sessions[req.sessionId].isOnline = online;
+      if (online) {
+        db.sessions[req.sessionId].lastActiveAt = now;
+      }
+    }
+
+    const hasActiveOtherSession = Object.values(db.sessions).some(
+      (s) =>
+        s.sessionId !== req.sessionId &&
+        s.uid === user.uid &&
+        s.isOnline === true &&
+        now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+    );
+
+    const nextOnline = online || hasActiveOtherSession;
+    if (online) {
+      user.isOnline = true;
+      user.lastSeen = now;
+    } else if (!hasActiveOtherSession) {
+      user.isOnline = false;
+      user.lastSeen = now;
+    }
+
+    await persistDb();
+    if (wasOnline !== nextOnline) {
+      broadcastPresence(user.uid, nextOnline, user.lastSeen);
+    }
+
+    res.json({
+      ok: true,
+      isOnline: nextOnline,
+      lastSeen: user.lastSeen,
+    });
   });
 
   router.get('/auth/me', (req: AuthenticatedRequest, res) => {
@@ -727,6 +790,18 @@ export function createApiRouter(): Router {
       return;
     }
     delete db.sessions[targetId];
+    const now = Date.now();
+    const hasActiveOtherSession = Object.values(db.sessions).some(
+      (s) =>
+        s.uid === req.user!.uid &&
+        s.isOnline === true &&
+        now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+    );
+    if (!hasActiveOtherSession) {
+      req.user!.isOnline = false;
+      req.user!.lastSeen = now;
+      broadcastPresence(req.user!.uid, false, now);
+    }
     await persistDb();
     res.json({ ok: true });
   });
@@ -846,8 +921,9 @@ export function createApiRouter(): Router {
         | 'channel'
         | 'chat'
         | 'group_chat'
-        | 'channel_post';
-      const validContexts = new Set(['avatar', 'group', 'channel', 'chat', 'group_chat', 'channel_post']);
+        | 'channel_post'
+        | 'story';
+      const validContexts = new Set(['avatar', 'group', 'channel', 'chat', 'group_chat', 'channel_post', 'story']);
       if (!validContexts.has(context)) {
         res.status(400).json({ error: 'Invalid image context.' });
         return;
@@ -975,6 +1051,7 @@ export function createApiRouter(): Router {
       language,
       notificationPrefs,
       privacyPrefs,
+      chatCategories,
     } = req.body || {};
 
     if (username !== undefined) {
@@ -1047,6 +1124,54 @@ export function createApiRouter(): Router {
 
     if (privacyPrefs && typeof privacyPrefs === 'object') {
       user.privacyPrefs = { ...defaultPrivacyPrefs(), ...user.privacyPrefs, ...privacyPrefs };
+    }
+
+    if (chatCategories !== undefined) {
+      if (!Array.isArray(chatCategories)) {
+        res.status(400).json({ error: 'chatCategories must be an array.' });
+        return;
+      }
+      const allowedKinds = new Set(['unread', 'users', 'private', 'groups', 'channels', 'bots', 'archived', 'custom']);
+      const sanitized: ChatCategory[] = [];
+      const seenIds = new Set<string>();
+      for (const raw of chatCategories.slice(0, 15)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawObj = raw as Record<string, unknown>;
+        const id = String(rawObj.id || '').trim().slice(0, 64);
+        const name = String(rawObj.name || '').trim().slice(0, 24);
+        const kind = String(rawObj.kind || '').trim();
+        if (!id || !name || !allowedKinds.has(kind) || seenIds.has(id)) continue;
+        seenIds.add(id);
+        if (kind === 'custom') {
+          const rawIds = Array.isArray(rawObj.includedIds) ? rawObj.includedIds : [];
+          const includedIds = Array.from(
+            new Set(
+              rawIds
+                .map((x) => String(x || '').trim())
+                .filter(Boolean)
+                .slice(0, 200)
+            )
+          );
+          sanitized.push({
+            id,
+            name,
+            kind: 'custom',
+            includeChats: Boolean(rawObj.includeChats),
+            includeGroups: Boolean(rawObj.includeGroups),
+            includeChannels: Boolean(rawObj.includeChannels),
+            includeBots: Boolean(rawObj.includeBots),
+            onlyUnread: Boolean(rawObj.onlyUnread),
+            includedIds,
+          });
+        } else {
+          sanitized.push({
+            id,
+            name,
+            kind: kind as BuiltinCategoryKind,
+          });
+        }
+      }
+      user.chatCategories = sanitized;
     }
 
     user.updatedAt = Date.now();
@@ -1247,7 +1372,7 @@ export function createApiRouter(): Router {
 
   router.get('/users/:uid', (req: AuthenticatedRequest, res) => {
     const rawId = String(req.params.uid || '').trim();
-    const resolvedUid = /^\d{8}$/.test(rawId) && db.userIdRegistry[rawId] ? db.userIdRegistry[rawId] : rawId;
+    const resolvedUid = /^(?:\d{8}|\d{10})$/.test(rawId) && db.userIdRegistry[rawId] ? db.userIdRegistry[rawId] : rawId;
     const user = db.users[resolvedUid];
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
@@ -1472,6 +1597,15 @@ export function createApiRouter(): Router {
     const type = req.body?.type === 'image' ? 'image' : 'text';
     const text = String(req.body?.text || '').trim();
     const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
     const replyToId = req.body?.replyToId ? String(req.body.replyToId) : null;
     const forwardedFrom = req.body?.forwardedFrom || null;
 
@@ -1480,8 +1614,8 @@ export function createApiRouter(): Router {
       return;
     }
     if (type === 'image') {
-      if (!imageURL || !isTrustedHostedImageUrl(imageURL)) {
-        res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting.' });
+      if (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl)) {
+        res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' });
         return;
       }
       if (text.length > 1000) {
@@ -1495,12 +1629,13 @@ export function createApiRouter(): Router {
       const targetMsg = (db.messages[chatId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
       if (targetMsg) {
         const sender = db.users[targetMsg.senderId];
+        const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
         replySnapshot = {
           messageId: targetMsg.messageId,
           senderId: targetMsg.senderId,
           senderName: sender?.displayName || 'User',
           type: targetMsg.type,
-          text: targetMsg.type === 'image' && !targetMsg.text ? 'Photo' : targetMsg.text.slice(0, 140),
+          text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
         };
       }
     }
@@ -1512,7 +1647,8 @@ export function createApiRouter(): Router {
       senderId: uid,
       type,
       text,
-      imageURL: type === 'image' ? imageURL : '',
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
       replyTo: replySnapshot,
       forwardedFrom:
         forwardedFrom && typeof forwardedFrom.name === 'string'
@@ -1529,7 +1665,8 @@ export function createApiRouter(): Router {
     if (!db.messages[chatId]) db.messages[chatId] = [];
     db.messages[chatId].push(msg);
 
-    chat.lastMessage = type === 'image' ? (text ? `Photo: ${text}` : 'Photo') : text.slice(0, 120);
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    chat.lastMessage = type === 'image' ? (text ? `${photoLabel}: ${text}` : photoLabel) : text.slice(0, 120);
     chat.lastMessageType = type;
     chat.lastMessageSenderId = uid;
     chat.lastMessageAt = now;
@@ -1801,11 +1938,14 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Group name must be between 2 and 80 characters.' });
       return;
     }
+    const allowOwnerRule = Boolean(req.user!.isOwner);
     let lower = '';
     if (!isPrivate) {
-      if (!isValidEntityUsername(username)) {
+      if (!isValidEntityUsername(username, allowOwnerRule)) {
         res.status(400).json({
-          error: 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).',
+          error: allowOwnerRule
+            ? 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).'
+            : 'Public group username must be 6–24 characters using only letters, numbers, and underscores (_).',
         });
         return;
       }
@@ -1824,6 +1964,7 @@ export function createApiRouter(): Router {
     const groupId = generateId('grp');
     const group: Group = {
       groupId,
+      userId: generateUniqueTenDigitEntityId(),
       name,
       username: lower,
       usernameLowercase: lower,
@@ -1919,7 +2060,7 @@ export function createApiRouter(): Router {
     res.json({ group: decorateGroupForViewer(group, uid) });
   });
 
-  router.get('/groups/by-username/:username', requireAuth(false), (req: AuthenticatedRequest, res) => {
+  router.get('/groups/by-username/:username', (req: AuthenticatedRequest, res) => {
     const lower = String(req.params.username || '').trim().toLowerCase();
     const groupId = lower ? db.groupUsernameRegistry[lower] : undefined;
     const group = groupId ? db.groups[groupId] : undefined;
@@ -1927,37 +2068,39 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    if (group.isBanned && !req.user!.isOwner) {
+    if (group.isBanned && !req.user?.isOwner) {
       res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
       return;
     }
     const members = db.groupMembers[group.groupId] || [];
-    const isMember = members.some((m) => m.uid === req.user!.uid);
-    if (group.isPrivate && !isMember && !req.user!.isOwner) {
+    const viewerUid = req.user?.uid;
+    const isMember = viewerUid ? members.some((m) => m.uid === viewerUid) : false;
+    if (group.isPrivate && !isMember && !req.user?.isOwner) {
       res.status(403).json({ error: 'This private group is only accessible to its members.' });
       return;
     }
-    res.json({ group: decorateGroupForViewer(group, req.user!.uid) });
+    res.json({ group: decorateGroupForViewer(group, viewerUid) });
   });
 
-  router.get('/groups/:groupId', requireAuth(false), (req: AuthenticatedRequest, res) => {
+  router.get('/groups/:groupId', (req: AuthenticatedRequest, res) => {
     const groupId = String(req.params.groupId || '');
     const group = db.groups[groupId];
     if (!group) {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    if (group.isBanned && !req.user!.isOwner) {
+    if (group.isBanned && !req.user?.isOwner) {
       res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
       return;
     }
     const members = db.groupMembers[groupId] || [];
-    const isMember = members.some((m) => m.uid === req.user!.uid);
-    if (group.isPrivate && !isMember && !req.user!.isOwner) {
+    const viewerUid = req.user?.uid;
+    const isMember = viewerUid ? members.some((m) => m.uid === viewerUid) : false;
+    if (group.isPrivate && !isMember && !req.user?.isOwner) {
       res.status(403).json({ error: 'Private group information is restricted to members.' });
       return;
     }
-    res.json({ group: decorateGroupForViewer(group, req.user!.uid) });
+    res.json({ group: decorateGroupForViewer(group, viewerUid) });
   });
 
   router.post('/groups/:groupId/join', requireVerified, async (req: AuthenticatedRequest, res) => {
@@ -2064,9 +2207,12 @@ export function createApiRouter(): Router {
       const candidateUsername = username !== undefined ? String(username).trim().replace(/^@/, '') : group.username;
       const lower = candidateUsername.toLowerCase();
       if (!lower || lower !== group.usernameLowercase) {
-        if (!isValidEntityUsername(candidateUsername)) {
+        const allowOwnerRule = Boolean(req.user!.isOwner);
+        if (!isValidEntityUsername(candidateUsername, allowOwnerRule)) {
           res.status(400).json({
-            error: 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).',
+            error: allowOwnerRule
+              ? 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).'
+              : 'Public group username must be 6–24 characters using only letters, numbers, and underscores (_).',
           });
           return;
         }
@@ -2367,14 +2513,23 @@ export function createApiRouter(): Router {
     const type = req.body?.type === 'image' ? 'image' : 'text';
     const text = String(req.body?.text || '').trim();
     const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
     const replyToId = req.body?.replyToId ? String(req.body.replyToId) : null;
 
     if (type === 'text' && (!text || text.length > 4000)) {
       res.status(400).json({ error: 'Message text must be 1–4000 characters.' });
       return;
     }
-    if (type === 'image' && (!imageURL || !isTrustedHostedImageUrl(imageURL))) {
-      res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting.' });
+    if (type === 'image' && (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl))) {
+      res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' });
       return;
     }
 
@@ -2383,12 +2538,13 @@ export function createApiRouter(): Router {
       const targetMsg = (db.groupMessages[groupId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
       if (targetMsg) {
         const sender = db.users[targetMsg.senderId];
+        const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
         replySnapshot = {
           messageId: targetMsg.messageId,
           senderId: targetMsg.senderId,
           senderName: sender?.displayName || 'Member',
           type: targetMsg.type === 'image' ? ('image' as const) : ('text' as const),
-          text: targetMsg.type === 'image' && !targetMsg.text ? 'Photo' : targetMsg.text.slice(0, 140),
+          text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
         };
       }
     }
@@ -2400,7 +2556,8 @@ export function createApiRouter(): Router {
       senderId: uid,
       type,
       text,
-      imageURL: type === 'image' ? imageURL : '',
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
       replyTo: replySnapshot,
       reactions: {},
       createdAt: now,
@@ -2411,7 +2568,8 @@ export function createApiRouter(): Router {
     if (!db.groupMessages[groupId]) db.groupMessages[groupId] = [];
     db.groupMessages[groupId].push(msg);
 
-    group.lastMessage = `${req.user!.displayName}: ${type === 'image' ? 'Photo' : text.slice(0, 80)}`;
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    group.lastMessage = `${req.user!.displayName}: ${type === 'image' ? photoLabel : text.slice(0, 80)}`;
     group.lastMessageAt = now;
     group.updatedAt = now;
 
@@ -2423,7 +2581,7 @@ export function createApiRouter(): Router {
           recipientId: m.uid,
           type: 'group_message',
           title: group.name,
-          body: `${req.user!.displayName}: ${type === 'image' ? 'Sent a photo' : text.slice(0, 90)}`,
+          body: `${req.user!.displayName}: ${type === 'image' ? (normalizedImages.length > 1 ? `Sent ${normalizedImages.length} photos` : 'Sent a photo') : text.slice(0, 90)}`,
           senderId: uid,
           referenceId: groupId,
           referenceType: 'group',
@@ -2621,9 +2779,12 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Channel name must be between 2 and 80 characters.' });
       return;
     }
-    if (!isValidEntityUsername(username)) {
+    const allowOwnerRule = Boolean(req.user!.isOwner);
+    if (!isValidEntityUsername(username, allowOwnerRule)) {
       res.status(400).json({
-        error: 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).',
+        error: allowOwnerRule
+          ? 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).'
+          : 'Channel username must be 6–24 characters using only letters, numbers, and underscores (_).',
       });
       return;
     }
@@ -2641,6 +2802,7 @@ export function createApiRouter(): Router {
     const channelId = generateId('chn');
     const channel: Channel = {
       channelId,
+      userId: generateUniqueTenDigitEntityId(),
       name,
       username: lower,
       usernameLowercase: lower,
@@ -2722,9 +2884,12 @@ export function createApiRouter(): Router {
       const cleanUsername = String(username).trim().replace(/^@/, '');
       const lower = cleanUsername.toLowerCase();
       if (lower !== channel.usernameLowercase) {
-        if (!isValidEntityUsername(cleanUsername)) {
+        const allowOwnerRule = Boolean(req.user!.isOwner);
+        if (!isValidEntityUsername(cleanUsername, allowOwnerRule)) {
           res.status(400).json({
-            error: 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).',
+            error: allowOwnerRule
+              ? 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).'
+              : 'Channel username must be 6–24 characters using only letters, numbers, and underscores (_).',
           });
           return;
         }
@@ -2985,13 +3150,22 @@ export function createApiRouter(): Router {
     const type = req.body?.type === 'image' ? 'image' : 'text';
     const text = String(req.body?.text || '').trim();
     const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
 
     if (type === 'text' && (!text || text.length > 4000)) {
       res.status(400).json({ error: 'Post text must be 1–4000 characters.' });
       return;
     }
-    if (type === 'image' && (!imageURL || !isTrustedHostedImageUrl(imageURL))) {
-      res.status(400).json({ error: 'Images must use ChatBoat hosting.' });
+    if (type === 'image' && (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl))) {
+      res.status(400).json({ error: 'Images must use ChatBoat hosting (max 10 photos).' });
       return;
     }
 
@@ -3002,7 +3176,8 @@ export function createApiRouter(): Router {
       authorId: uid,
       type,
       text,
-      imageURL: type === 'image' ? imageURL : '',
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
       reactions: {},
       views: 1,
       viewedBy: [`u:${uid}`],
@@ -3014,7 +3189,8 @@ export function createApiRouter(): Router {
     if (!db.channelPosts[channelId]) db.channelPosts[channelId] = [];
     db.channelPosts[channelId].push(post);
 
-    channel.lastPostText = type === 'image' ? (text ? `Photo: ${text}` : 'Photo post') : text.slice(0, 100);
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    channel.lastPostText = type === 'image' ? (text ? `${photoLabel}: ${text}` : `${photoLabel} post`) : text.slice(0, 100);
     channel.lastPostAt = now;
     channel.updatedAt = now;
 
@@ -3145,6 +3321,7 @@ export function createApiRouter(): Router {
         ? Object.values(db.users)
             .filter((u) => {
               if (u.isBanned) return false;
+              if (viewerUid && u.uid === viewerUid) return false;
               return (
                 u.usernameLowercase.includes(rawQ) ||
                 u.displayName.toLowerCase().includes(rawQ) ||
@@ -3171,12 +3348,13 @@ export function createApiRouter(): Router {
               return (
                 g.usernameLowercase.includes(rawQ) ||
                 g.name.toLowerCase().includes(rawQ) ||
-                g.groupId.toLowerCase() === rawQ
+                g.groupId.toLowerCase() === rawQ ||
+                (g.userId && g.userId === rawQ)
               );
             })
             .sort((a, b) => {
-              const aExact = a.usernameLowercase === rawQ ? 1 : 0;
-              const bExact = b.usernameLowercase === rawQ ? 1 : 0;
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
               if (aExact !== bExact) return bExact - aExact;
               return b.membersCount - a.membersCount;
             })
@@ -3192,12 +3370,13 @@ export function createApiRouter(): Router {
               return (
                 c.usernameLowercase.includes(rawQ) ||
                 c.name.toLowerCase().includes(rawQ) ||
-                c.channelId.toLowerCase() === rawQ
+                c.channelId.toLowerCase() === rawQ ||
+                (c.userId && c.userId === rawQ)
               );
             })
             .sort((a, b) => {
-              const aExact = a.usernameLowercase === rawQ ? 1 : 0;
-              const bExact = b.usernameLowercase === rawQ ? 1 : 0;
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
               if (aExact !== bExact) return bExact - aExact;
               return b.subscriberCount - a.subscriberCount;
             })
@@ -3434,27 +3613,76 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Number not found.' });
       return;
     }
-    if (rec.status === 'used') {
-      res.status(400).json({ error: 'This number has already been claimed by an account and cannot be revoked.' });
-      return;
+
+    const now = Date.now();
+    const affectedUid = rec.assignedToUid || (db.phoneRegistry[key] === key ? null : db.phoneRegistry[key]) || null;
+    const affectedUser = affectedUid ? db.users[affectedUid] : undefined;
+    const wasUsed = rec.status === 'used' || Boolean(affectedUser);
+    const formatted = rec.formattedNumber;
+
+    if (db.phoneRegistry[key]) {
+      delete db.phoneRegistry[key];
     }
-    rec.status = 'revoked';
+
+    let removedFromUsername: string | null = rec.assignedUsername || null;
+    if (affectedUser) {
+      removedFromUsername = affectedUser.username;
+      if (affectedUser.phoneNormalized === key) {
+        affectedUser.phoneCountryCode = '';
+        affectedUser.phoneNumber = '';
+        affectedUser.phoneNormalized = '';
+        affectedUser.updatedAt = now;
+      }
+
+      const noticeTitle = 'Unknown Country (+888) Number Removed';
+      const noticeBody = `Your Unknown Country number ${formatted} has been deleted by the ChatBoat administrator and removed from your account. You can add a new phone number anytime in Settings.`;
+
+      sendOfficialMessage(affectedUser.uid, noticeTitle, noticeBody);
+
+      const notif = addNotification({
+        recipientId: affectedUser.uid,
+        type: 'admin_notice',
+        title: noticeTitle,
+        body: noticeBody,
+        senderId: CB_NOTIFICATIONS_BOT_UID,
+        referenceId: affectedUser.uid,
+        referenceType: 'profile',
+      });
+      if (notif) {
+        emitToUser(affectedUser.uid, 'notification:new', notif);
+      }
+
+      emitToUsers(Object.keys(db.users), 'user:updated', {
+        user: toPublicUser(affectedUser),
+      });
+    }
+
     for (const otp of Object.values(db.unknownNumberOtps || {})) {
       if (otp.phoneNormalized === key && !otp.used) {
         otp.used = true;
       }
     }
+
+    delete db.virtualNumbers[key];
+
     recordAdminLog({
       actorId: req.user!.uid,
       actorUsername: req.user!.username,
-      action: 'VIRTUAL_NUMBER_REVOKED',
-      targetType: 'system',
-      targetId: key,
-      targetLabel: rec.formattedNumber,
-      details: `Revoked unused +888 number ${rec.formattedNumber}`,
+      action: 'VIRTUAL_NUMBER_DELETED',
+      targetType: affectedUser ? 'user' : 'system',
+      targetId: affectedUser ? affectedUser.uid : key,
+      targetLabel: formatted,
+      details: affectedUser
+        ? `Deleted used +888 number ${formatted} and removed it from @${affectedUser.username}`
+        : `Deleted unused +888 number ${formatted}`,
     });
+
     await persistDb();
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      wasUsed,
+      removedFromUsername,
+    });
   });
 
   router.delete('/admin/virtual-numbers/otps/:otpId', requireOwner, async (req: AuthenticatedRequest, res) => {
@@ -3702,7 +3930,13 @@ export function createApiRouter(): Router {
   router.get('/admin/groups', requireOwner, (req: AuthenticatedRequest, res) => {
     const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
     const list = Object.values(db.groups)
-      .filter((g) => !q || g.usernameLowercase.includes(q) || g.name.toLowerCase().includes(q))
+      .filter(
+        (g) =>
+          !q ||
+          g.usernameLowercase.includes(q) ||
+          g.name.toLowerCase().includes(q) ||
+          (g.userId && g.userId.includes(q))
+      )
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((g) => ({
         ...g,
@@ -3759,7 +3993,13 @@ export function createApiRouter(): Router {
   router.get('/admin/channels', requireOwner, (req: AuthenticatedRequest, res) => {
     const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
     const list = Object.values(db.channels)
-      .filter((c) => !q || c.usernameLowercase.includes(q) || c.name.toLowerCase().includes(q))
+      .filter(
+        (c) =>
+          !q ||
+          c.usernameLowercase.includes(q) ||
+          c.name.toLowerCase().includes(q) ||
+          (c.userId && c.userId.includes(q))
+      )
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((c) => ({
         ...c,
@@ -3903,6 +4143,400 @@ export function createApiRouter(): Router {
 
   router.get('/admin/logs', requireOwner, (_req, res) => {
     res.json({ logs: db.adminLogs });
+  });
+
+  // =========================================================================
+  // STORIES (Photo + Caption Only, 24h TTL)
+  // =========================================================================
+
+  function serializeStory(story: StoredStory, viewerUid: string): StoryItem {
+    const viewerIds = Object.keys(story.viewedBy || {}).filter((id) => id !== story.authorId);
+    const viewedByMe =
+      story.authorId === viewerUid ? true : Boolean(story.viewedBy && story.viewedBy[viewerUid]);
+    const likerIds = Object.keys(story.likedBy || {});
+    const likedByMe = Boolean(story.likedBy && story.likedBy[viewerUid]);
+    return {
+      storyId: story.storyId,
+      authorId: story.authorId,
+      imageURL: story.imageURL,
+      caption: story.caption,
+      createdAt: story.createdAt,
+      expiresAt: story.expiresAt,
+      viewsCount: viewerIds.length,
+      viewedByMe,
+      likesCount: likerIds.length,
+      likedByMe,
+    };
+  }
+
+  function findActiveStoryById(storyId: string, now = Date.now()): StoredStory | null {
+    if (!db.stories) db.stories = {};
+    for (const authorId of Object.keys(db.stories)) {
+      const list = getActiveStoriesForUser(authorId, now);
+      const found = list.find((s) => s.storyId === storyId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  router.get('/stories', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const now = Date.now();
+    const pruned = pruneAllExpiredStories(now);
+    if (pruned) {
+      await persistDb();
+    }
+
+    const myRaw = getActiveStoriesForUser(uid, now);
+    const myStories = myRaw.map((s) => serializeStory(s, uid));
+
+    const contactUids = new Set<string>();
+    for (const chat of Object.values(db.chats)) {
+      if (chat.participants.includes(uid) && !chat.deletedFor[uid]) {
+        for (const p of chat.participants) {
+          if (p !== uid) contactUids.add(p);
+        }
+      }
+    }
+
+    const feed: StoryFeedGroup[] = [];
+    for (const authorId of Object.keys(db.stories || {})) {
+      if (authorId === uid) continue;
+      if (!contactUids.has(authorId)) continue;
+      const author = db.users[authorId];
+      if (!author || author.isBanned || author.isBot || author.isNonRepliable) continue;
+      if (isUserBlockedEitherWay(uid, authorId)) continue;
+
+      const rawList = getActiveStoriesForUser(authorId, now);
+      if (rawList.length === 0) continue;
+
+      const stories = rawList.map((s) => serializeStory(s, uid));
+      const hasUnviewed = stories.some((s) => !s.viewedByMe);
+      const latestAt = stories[stories.length - 1].createdAt;
+
+      feed.push({
+        authorId,
+        author: toPublicUser(author, uid),
+        stories,
+        hasUnviewed,
+        latestAt,
+      });
+    }
+
+    feed.sort((a, b) => {
+      if (a.hasUnviewed !== b.hasUnviewed) return a.hasUnviewed ? -1 : 1;
+      return b.latestAt - a.latestAt;
+    });
+
+    res.json({ myStories, feed });
+  });
+
+  router.get('/users/:uid/stories', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const targetUid = String(req.params.uid || '').trim();
+    const target = db.users[targetUid];
+    if (!target || target.isBanned || target.isBot || target.isNonRepliable) {
+      res.json({ stories: [] });
+      return;
+    }
+    if (viewerUid !== targetUid && isUserBlockedEitherWay(viewerUid, targetUid)) {
+      res.json({ stories: [] });
+      return;
+    }
+    const stories = getActiveStoriesForUser(targetUid, Date.now()).map((s) =>
+      serializeStory(s, viewerUid)
+    );
+    res.json({ stories, author: toPublicUser(target, viewerUid) });
+  });
+
+  router.post('/stories', requireVerified, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const imageURL = typeof req.body?.imageURL === 'string' ? req.body.imageURL.trim() : '';
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 500) : '';
+
+    if (!imageURL) {
+      res.status(400).json({ error: 'Please select a photo for your story.' });
+      return;
+    }
+    if (!isTrustedHostedImageUrl(imageURL)) {
+      res.status(400).json({ error: 'Invalid uploaded story photo URL.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneAllExpiredStories(now);
+
+    const story: StoredStory = {
+      storyId: generateId('sty'),
+      authorId: uid,
+      imageURL,
+      caption,
+      createdAt: now,
+      expiresAt: now + STORY_TTL_MS,
+      viewedBy: {},
+      likedBy: {},
+    };
+
+    if (!db.stories) db.stories = {};
+    if (!db.stories[uid]) db.stories[uid] = [];
+    db.stories[uid].push(story);
+
+    await persistDb();
+
+    const recipients = Object.values(db.users)
+      .filter((u) => !u.isBanned && !u.isBot && !isUserBlockedEitherWay(uid, u.uid))
+      .map((u) => u.uid);
+    emitToUsers(recipients, 'story:updated', { authorId: uid, storyId: story.storyId });
+
+    res.status(201).json({ story: serializeStory(story, uid) });
+  });
+
+  router.post('/stories/:storyId/view', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (viewerUid !== story.authorId && isUserBlockedEitherWay(viewerUid, story.authorId)) {
+      res.status(403).json({ error: 'Cannot view this story.' });
+      return;
+    }
+
+    if (!story.viewedBy) story.viewedBy = {};
+    let recordedNewView = false;
+    if (viewerUid !== story.authorId && !story.viewedBy[viewerUid]) {
+      story.viewedBy[viewerUid] = Date.now();
+      recordedNewView = true;
+      await persistDb();
+      emitToUser(story.authorId, 'story:updated', {
+        authorId: story.authorId,
+        storyId: story.storyId,
+      });
+    }
+
+    const viewsCount = Object.keys(story.viewedBy).filter((id) => id !== story.authorId).length;
+    res.json({ viewsCount, viewedByMe: true, recordedNewView });
+  });
+
+  router.post('/stories/:storyId/like', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (viewerUid !== story.authorId && isUserBlockedEitherWay(viewerUid, story.authorId)) {
+      res.status(403).json({ error: 'Cannot react to this story.' });
+      return;
+    }
+
+    if (!story.likedBy) story.likedBy = {};
+    let likedByMe = false;
+    if (story.likedBy[viewerUid]) {
+      delete story.likedBy[viewerUid];
+      likedByMe = false;
+    } else {
+      story.likedBy[viewerUid] = Date.now();
+      likedByMe = true;
+    }
+
+    await persistDb();
+    emitToUsers([story.authorId, viewerUid], 'story:updated', {
+      authorId: story.authorId,
+      storyId: story.storyId,
+    });
+
+    res.json({
+      likesCount: Object.keys(story.likedBy).length,
+      likedByMe,
+    });
+  });
+
+  router.post('/stories/:storyId/comment', requireVerified, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (story.authorId === uid) {
+      res.status(400).json({ error: 'You cannot send a story reply to yourself.' });
+      return;
+    }
+
+    const author = db.users[story.authorId];
+    if (!author || author.isBanned || author.isNonRepliable) {
+      res.status(404).json({ error: 'Story author is unavailable.' });
+      return;
+    }
+    if (isUserBlockedEitherWay(uid, story.authorId)) {
+      res.status(403).json({ error: 'Messaging is disabled because one participant blocked the other.' });
+      return;
+    }
+
+    const permission = canUserMessageRecipient(uid, story.authorId);
+    if (!permission.allowed) {
+      res.status(403).json({ error: permission.error || 'You are not permitted to message this user.' });
+      return;
+    }
+
+    const text = String(req.body?.text || '').trim();
+    if (!text || text.length > 1000) {
+      res.status(400).json({ error: 'Reply text must be between 1 and 1000 characters.' });
+      return;
+    }
+
+    const sorted = [uid, story.authorId].sort();
+    const chatId = `chat_${sorted[0]}_${sorted[1]}`;
+    const now = Date.now();
+    let chat = db.chats[chatId];
+    if (!chat) {
+      chat = {
+        chatId,
+        participants: sorted,
+        createdAt: now,
+        lastMessage: '',
+        lastMessageType: 'none',
+        lastMessageSenderId: null,
+        lastMessageAt: now,
+        unreadCounts: { [uid]: 0, [story.authorId]: 0 },
+        pinnedBy: {},
+        archivedBy: {},
+        mutedBy: {},
+        clearedAt: {},
+        deletedFor: {},
+        pinnedMessageId: null,
+      };
+      db.chats[chatId] = chat;
+      db.messages[chatId] = [];
+    }
+
+    const msg: Message = {
+      messageId: generateId('msg'),
+      chatId,
+      senderId: uid,
+      type: 'text',
+      text,
+      imageURL: '',
+      imageURLs: [],
+      replyTo: {
+        messageId: story.storyId,
+        senderId: story.authorId,
+        senderName: `${author.displayName}'s story`,
+        type: 'image',
+        text: story.caption ? story.caption.slice(0, 140) : 'Photo story',
+        storyId: story.storyId,
+        storyImageURL: story.imageURL,
+        storyCaption: story.caption,
+      },
+      forwardedFrom: null,
+      reactions: {},
+      readBy: [uid],
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+      deletedFor: [],
+    };
+
+    if (!db.messages[chatId]) db.messages[chatId] = [];
+    db.messages[chatId].push(msg);
+
+    chat.lastMessage = text.slice(0, 120);
+    chat.lastMessageType = 'text';
+    chat.lastMessageSenderId = uid;
+    chat.lastMessageAt = now;
+    chat.unreadCounts[story.authorId] = (chat.unreadCounts[story.authorId] || 0) + 1;
+    delete chat.deletedFor[uid];
+    delete chat.deletedFor[story.authorId];
+
+    if (!chat.mutedBy[story.authorId]) {
+      const notif = addNotification({
+        recipientId: story.authorId,
+        type: 'private_message',
+        title: `${req.user!.displayName} replied to your story`,
+        body: text,
+        senderId: uid,
+        referenceId: chatId,
+        referenceType: 'chat',
+      });
+      if (notif) emitToUser(story.authorId, 'notification:new', notif);
+    }
+
+    await persistDb();
+
+    const sender = db.users[uid]!;
+    emitToUser(story.authorId, 'chat:message', {
+      chatId,
+      message: msg,
+      chat: { ...chat, otherUser: toPublicUser(sender, story.authorId) },
+    });
+    emitToUser(uid, 'chat:message', {
+      chatId,
+      message: msg,
+      chat: { ...chat, otherUser: toPublicUser(author, uid) },
+    });
+
+    res.status(201).json({ chatId, message: msg });
+  });
+
+  router.get('/stories/:storyId/viewers', requireAuth(false), (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (story.authorId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Only the story author can view the viewers list.' });
+      return;
+    }
+
+    const viewers = Object.entries(story.viewedBy || {})
+      .filter(([viewerId]) => viewerId !== story.authorId)
+      .map(([viewerId, viewedAt]) => {
+        const viewerUser = db.users[viewerId];
+        return {
+          uid: viewerId,
+          user: viewerUser ? toPublicUser(viewerUser, uid) : null,
+          viewedAt: Number(viewedAt) || story.createdAt,
+          liked: Boolean(story.likedBy?.[viewerId]),
+        };
+      })
+      .sort((a, b) => b.viewedAt - a.viewedAt);
+
+    res.json({ viewers, viewsCount: viewers.length });
+  });
+
+  router.delete('/stories/:storyId', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const storyId = String(req.params.storyId || '');
+    const story = findActiveStoryById(storyId);
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or already expired.' });
+      return;
+    }
+    if (story.authorId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'You do not have permission to delete this story.' });
+      return;
+    }
+
+    const list = db.stories?.[story.authorId] || [];
+    const remaining = list.filter((s) => s.storyId !== storyId);
+    if (remaining.length === 0) {
+      delete db.stories[story.authorId];
+    } else {
+      db.stories[story.authorId] = remaining;
+    }
+
+    await persistDb();
+
+    const recipients = Object.values(db.users)
+      .filter((u) => !u.isBanned && !u.isBot)
+      .map((u) => u.uid);
+    emitToUsers(recipients, 'story:updated', { authorId: story.authorId, storyId, deleted: true });
+
+    res.json({ deleted: true, storyId });
   });
 
   return router;

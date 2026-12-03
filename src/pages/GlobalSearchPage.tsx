@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Compass, Radio, Search, Users, User, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useAuth } from '../contexts/AuthContext';
 import type { Channel, Group, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 import { EntityName } from '../components/EntityBadges';
@@ -9,6 +10,7 @@ import { EntityName } from '../components/EntityBadges';
 type Category = 'all' | 'people' | 'groups' | 'channels';
 
 export function GlobalSearchPage() {
+  const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category>('all');
   const [loading, setLoading] = useState(false);
@@ -34,7 +36,12 @@ export function GlobalSearchPage() {
         `/api/search?q=${encodeURIComponent(normalizedQuery)}&category=${category}`
       )
         .then((data) => {
-          if (!cancelled) setResults(data);
+          if (!cancelled) {
+            setResults({
+              ...data,
+              people: user?.uid ? data.people.filter((p) => p.uid !== user.uid) : data.people,
+            });
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -45,7 +52,7 @@ export function GlobalSearchPage() {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [normalizedQuery, category]);
+  }, [normalizedQuery, category, user?.uid]);
 
   const totalCount = results.people.length + results.groups.length + results.channels.length;
 
@@ -70,7 +77,7 @@ export function GlobalSearchPage() {
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by name or @username..."
+              placeholder="Search by name, @username, or ID..."
               className="w-full pl-12 pr-10 py-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-base sm:text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-500/40"
             />
             {query && (
@@ -147,7 +154,14 @@ export function GlobalSearchPage() {
                       to={`/u/${p.username}`}
                       className="flex items-start gap-3.5 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-700 transition-colors"
                     >
-                      <Avatar src={p.photoURL} name={p.displayName} size="md" isOnline={p.isOnline} />
+                      <Avatar
+                        src={p.photoURL}
+                        name={p.displayName}
+                        size="md"
+                        isOnline={p.isOnline}
+                        storyCount={p.storyCount}
+                        hasUnviewedStories={p.hasUnviewedStories}
+                      />
                       <div className="flex-1 min-w-0">
                         <EntityName
                           name={p.displayName}
@@ -190,7 +204,8 @@ export function GlobalSearchPage() {
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
                         <p className="text-xs text-slate-500 font-mono">
-                          @{g.username} · {g.membersCount} members
+                          @{g.username}
+                          {g.userId ? ` · ID: ${g.userId}` : ''} · {g.membersCount} members
                         </p>
                         {g.description && (
                           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{g.description}</p>
@@ -211,7 +226,7 @@ export function GlobalSearchPage() {
                   {results.channels.map((ch) => (
                     <Link
                       key={ch.channelId}
-                      to={`/channels/${ch.channelId}`}
+                      to={ch.isSubscribed ? `/channels/${ch.channelId}` : `/channels/${ch.channelId}/info`}
                       className="flex items-start gap-3.5 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-700 transition-colors"
                     >
                       <Avatar src={ch.photoURL} name={ch.name} size="md" />
@@ -224,7 +239,8 @@ export function GlobalSearchPage() {
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
                         <p className="text-xs text-slate-500 font-mono">
-                          @{ch.username} · {ch.subscriberCount} subscribers
+                          @{ch.username}
+                          {ch.userId ? ` · ID: ${ch.userId}` : ''} · {ch.subscriberCount} subscribers
                         </p>
                         {ch.description && (
                           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{ch.description}</p>

@@ -1,19 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { ArrowLeft, Ban, Camera, Copy, Edit3, Flag, Hash, Loader2, MessageSquare, Phone, Share2, X } from 'lucide-react';
+import { ArrowLeft, AtSign, Ban, Camera, Copy, Edit3, Flag, Hash, Info, Loader2, MessageSquare, Phone, Plus, Share2, X } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import type { Chat, UserPublic } from '../types/chatboat';
+import type { Chat, StoryFeedGroup, StoryItem, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
 import { ReportModal } from '../components/Modals';
+import { StoryComposerModal, StoryRingAvatar, StoryViewerModal } from '../components/StoriesUI';
 
 export function UserProfilePage() {
   const { username, uid } = useParams<{ username?: string; uid?: string }>();
   const navigate = useNavigate();
-  const { user: currentUser, subscribeWs } = useAuth();
+  const { user: currentUser, wsConnected, subscribeWs } = useAuth();
   const { showToast } = useToast();
   const outletCtx = useOutletContext<{ refreshSidebar?: () => void } | null>();
 
@@ -22,6 +23,9 @@ export function UserProfilePage() {
   const [loading, setLoading] = useState(true);
   const [startingChat, setStartingChat] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [profileStories, setProfileStories] = useState<StoryItem[]>([]);
+  const [storyViewerOpen, setStoryViewerOpen] = useState(false);
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
 
   // Owner-only Bot Edit State
   const [editBotOpen, setEditBotOpen] = useState(false);
@@ -48,6 +52,23 @@ export function UserProfilePage() {
       .finally(() => setLoading(false));
   }, [username, uid]);
 
+  const loadProfileStories = useCallback(async () => {
+    if (!currentUser || !profile || profile.isBot || profile.isNonRepliable) {
+      setProfileStories([]);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ stories: StoryItem[] }>(`/api/users/${profile.uid}/stories`);
+      setProfileStories(res.stories || []);
+    } catch {
+      setProfileStories([]);
+    }
+  }, [currentUser, profile]);
+
+  useEffect(() => {
+    void loadProfileStories();
+  }, [loadProfileStories]);
+
   useEffect(() => {
     if (!profile) return;
     const unsub1 = subscribeWs('user:updated', (payload) => {
@@ -66,11 +87,36 @@ export function UserProfilePage() {
         setProfile((prev) => (prev ? { ...prev, isOnline: p.isOnline, lastSeen: p.lastSeen } : prev));
       }
     });
+    const unsub3 = subscribeWs('story:updated', () => {
+      void loadProfileStories();
+    });
     return () => {
       unsub1();
       unsub2();
+      unsub3();
     };
-  }, [profile?.uid, subscribeWs]);
+  }, [profile?.uid, subscribeWs, loadProfileStories]);
+
+  useEffect(() => {
+    if (wsConnected || (!username && !uid)) return;
+    const endpoint = username ? `/api/users/by-username/${username}` : `/api/users/${uid}`;
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      inFlight = true;
+      apiFetch<{ user: UserPublic; isBlockedByMe: boolean }>(endpoint)
+        .then((res) => {
+          setProfile(res.user);
+          setIsBlockedByMe(res.isBlockedByMe);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [wsConnected, username, uid]);
 
   const startConversation = async () => {
     if (!profile) return;
@@ -154,6 +200,22 @@ export function UserProfilePage() {
     }
   };
 
+  const hasActiveStories = profileStories.length > 0;
+  const hasUnviewedStories = profileStories.some((s) => !s.viewedByMe);
+
+  const profileStoryGroups = useMemo<StoryFeedGroup[]>(() => {
+    if (!profile || profileStories.length === 0) return [];
+    return [
+      {
+        authorId: profile.uid,
+        author: profile,
+        stories: profileStories,
+        hasUnviewed: hasUnviewedStories,
+        latestAt: profileStories[profileStories.length - 1]?.createdAt || Date.now(),
+      },
+    ];
+  }, [profile, profileStories, hasUnviewedStories]);
+
   if (loading) {
     return (
       <div className="flex-1 p-6 max-w-2xl mx-auto w-full">
@@ -178,175 +240,258 @@ export function UserProfilePage() {
   const canEditBot = Boolean(currentUser?.isOwner && profile.isBot);
   const shareUrl = buildShareUrl(`/u/${profile.username}`);
 
+  const canBlockOrReport = Boolean(!isMe && currentUser && !profile.isNonRepliable);
+  const actionCount =
+    (!isMe ? 1 : 0) + // Message
+    (canEditBot ? 1 : 0) +
+    (canBlockOrReport ? 2 : 0);
+  const actionGridCols =
+    actionCount >= 5
+      ? 'grid-cols-5'
+      : actionCount === 4
+        ? 'grid-cols-4'
+        : actionCount === 3
+          ? 'grid-cols-3'
+          : actionCount === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-1';
+
   return (
     <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8">
-      <div className="max-w-2xl mx-auto space-y-6">
+      <div className="max-w-xl mx-auto space-y-4">
         <button
           onClick={() => navigate(-1)}
-          className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          className="inline-flex items-center gap-2 min-h-[40px] text-sm font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back</span>
         </button>
 
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-6">
-          <div className="flex items-center gap-4 sm:gap-5">
-            <Avatar src={profile.photoURL} name={profile.displayName} size="xl" isOnline={profile.isOnline} />
-            <div className="flex-1 min-w-0 flex flex-col gap-1">
+        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+          {/* Telegram-style Profile Header & Action Tiles */}
+          <div className="bg-gradient-to-b from-sky-500/12 via-sky-500/4 to-transparent dark:from-sky-500/15 dark:via-sky-950/20 dark:to-transparent px-4 sm:px-7 pt-8 pb-6 text-center">
+            {hasActiveStories ? (
+              <button
+                type="button"
+                onClick={() => setStoryViewerOpen(true)}
+                aria-label={`View ${profile.displayName}'s story`}
+                className="inline-flex rounded-full focus:outline-none hover:scale-[1.02] transition-transform"
+              >
+                <StoryRingAvatar
+                  src={profile.photoURL}
+                  name={profile.displayName}
+                  size="xl"
+                  hasStories
+                  storyCount={profileStories.length || profile.storyCount || 0}
+                  hasUnviewed={hasUnviewedStories}
+                  isOnline={profile.isOnline}
+                />
+              </button>
+            ) : (
+              <div className="inline-flex rounded-full ring-4 ring-white dark:ring-slate-900">
+                <Avatar src={profile.photoURL} name={profile.displayName} size="xl" isOnline={profile.isOnline} />
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-col items-center gap-1">
               <EntityName
                 name={profile.displayName}
                 isOfficial={profile.isOfficial}
                 isVerified={profile.isVerified}
-                badgeSize={18}
+                badgeSize={19}
+                className="justify-center"
                 nameClassName="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white"
               />
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void copyTextToClipboard(`@${profile.username}`).then((ok) => {
-                      showToast(ok ? 'Username copied' : `Username: @${profile.username}`, ok ? 'success' : 'info');
-                    });
-                  }}
-                  className="text-sm font-mono text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
-                >
-                  <span>@{profile.username}</span>
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-                {profile.userId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void copyTextToClipboard(profile.userId).then((ok) => {
-                        showToast(ok ? 'User ID copied' : `User ID: ${profile.userId}`, ok ? 'success' : 'info');
-                      });
-                    }}
-                    className="text-xs font-mono text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 inline-flex items-center gap-1"
-                    title="Copy 8-digit User ID"
-                  >
-                    <Hash className="w-3 h-3" />
-                    <span>ID: {profile.userId}</span>
-                  </button>
-                )}
-              </div>
               <p
                 className={`text-xs sm:text-sm ${
                   profile.isOnline && !profile.isNonRepliable
-                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                    ? 'font-medium text-sky-600 dark:text-sky-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {profile.isNonRepliable
                   ? 'Official service bot · Non-repliable'
-                  : profile.isOnline
-                    ? 'Online'
-                    : profile.lastSeen
-                      ? `Last seen ${formatRelativeTime(profile.lastSeen)}`
-                      : 'Last seen recently'}
+                  : profile.isBot
+                    ? 'bot'
+                    : profile.isOnline
+                      ? 'online'
+                      : profile.lastSeen
+                        ? `last seen ${formatRelativeTime(profile.lastSeen)}`
+                        : 'last seen recently'}
               </p>
             </div>
+
+            {/* Telegram-style Compact Single-Row Action Grid */}
+            {actionCount > 0 && (
+              <div className={`mt-5 grid ${actionGridCols} gap-1.5 sm:gap-2`}>
+
+
+                {!isMe && (
+                  <button
+                    type="button"
+                    onClick={startConversation}
+                    disabled={startingChat || isBlockedByMe}
+                    className="min-h-[48px] px-1.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-semibold leading-tight transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-4 h-4 shrink-0" />
+                    <span>{startingChat ? 'Opening...' : 'Message'}</span>
+                  </button>
+                )}
+
+                {canEditBot && (
+                  <button
+                    type="button"
+                    onClick={() => setEditBotOpen((v) => !v)}
+                    className="min-h-[48px] px-1.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                  >
+                    {editBotOpen ? (
+                      <X className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    ) : (
+                      <Edit3 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    )}
+                    <span>{editBotOpen ? 'Cancel' : 'Edit Bot'}</span>
+                  </button>
+                )}
+
+                {canBlockOrReport && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void toggleBlock()}
+                      className="min-h-[48px] px-1.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                    >
+                      <Ban className="w-4 h-4 shrink-0" />
+                      <span>{isBlockedByMe ? 'Unblock' : 'Block'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReportOpen(true)}
+                      className="min-h-[48px] px-1.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                    >
+                      <Flag className="w-4 h-4 shrink-0" />
+                      <span>Report</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
-          {profile.isOfficial && <OfficialVerificationNotice />}
+          {profile.isOfficial && (
+            <div className="px-5 sm:px-7 pb-4">
+              <OfficialVerificationNotice />
+            </div>
+          )}
 
-          {profile.phoneNumber && (
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-medium text-slate-400 mb-1 flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-sky-600" />
-                  <span>Phone Number</span>
-                </h3>
-                <p className="text-sm font-mono font-medium text-slate-800 dark:text-slate-200">
-                  {profile.phoneNumber}
-                </p>
-              </div>
+          {/* Telegram-style Info Rows */}
+          <div className="border-t border-slate-100 dark:border-slate-800">
+            <div className="px-5 sm:px-7 pt-3.5 pb-1">
+              <h2 className="text-xs font-semibold text-sky-600 dark:text-sky-400">Info</h2>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {profile.phoneNumber && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(profile.phoneNumber || '').then((ok) => {
+                      showToast(ok ? 'Phone number copied!' : `Phone: ${profile.phoneNumber}`, ok ? 'success' : 'info');
+                    });
+                  }}
+                  className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                >
+                  <Phone className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-mono font-medium text-slate-900 dark:text-white truncate">
+                      {profile.phoneNumber}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Mobile</p>
+                  </div>
+                  <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
-                  void copyTextToClipboard(profile.phoneNumber || '').then((ok) => {
-                    showToast(ok ? 'Phone number copied' : `Phone: ${profile.phoneNumber}`, ok ? 'success' : 'info');
+                  void copyTextToClipboard(`@${profile.username}`).then((ok) => {
+                    showToast(ok ? 'Username copied!' : `Username: @${profile.username}`, ok ? 'success' : 'info');
                   });
                 }}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
+                className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
               >
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy</span>
+                <AtSign className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-mono font-medium text-sky-600 dark:text-sky-400 truncate">
+                    @{profile.username}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Username</p>
+                </div>
+                <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
+              </button>
+
+              {profile.userId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(profile.userId).then((ok) => {
+                      showToast(ok ? 'User ID copied!' : `User ID: ${profile.userId}`, ok ? 'success' : 'info');
+                    });
+                  }}
+                  className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                >
+                  <Hash className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-mono font-medium tabular-nums text-slate-900 dark:text-white truncate">
+                      {profile.userId}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">User ID</p>
+                  </div>
+                  <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
+                </button>
+              )}
+
+              {profile.bio && (
+                <div className="min-h-[58px] px-5 sm:px-7 py-3.5 flex items-start gap-4">
+                  <Info className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5" />
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                      {profile.bio}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Bio</p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 sm:px-7 py-4 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  void shareOrCopy({
+                    title: `${profile.displayName} (@${profile.username}) on ChatBoat`,
+                    text: profile.isBot
+                      ? `Open ${profile.displayName} bot on ChatBoat`
+                      : `Chat with ${profile.displayName} on ChatBoat`,
+                    url: shareUrl,
+                  }).then((status) => {
+                    if (status === 'copied') {
+                      showToast(profile.isBot ? 'Bot link copied!' : 'Profile link copied!', 'success');
+                    } else if (status === 'failed') {
+                      showToast(`Profile link: ${shareUrl}`, 'info');
+                    }
+                  });
+                }}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-800 dark:text-slate-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <Share2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>{profile.isBot ? 'Share Bot' : 'Share Profile'}</span>
               </button>
             </div>
-          )}
-
-          {profile.bio && (
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-              <h3 className="text-xs font-medium text-slate-400 mb-1">Bio</h3>
-              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{profile.bio}</p>
-            </div>
-          )}
-
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3">
-            {!isMe && (
-              <button
-                onClick={startConversation}
-                disabled={startingChat || isBlockedByMe}
-                className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
-              >
-                <MessageSquare className="w-4 h-4" />
-                <span>{startingChat ? 'Opening...' : 'Message'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                void shareOrCopy({
-                  title: `${profile.displayName} (@${profile.username}) on ChatBoat`,
-                  text: `Chat with ${profile.displayName} on ChatBoat`,
-                  url: shareUrl,
-                }).then((status) => {
-                  if (status === 'copied') {
-                    showToast('Profile link copied!', 'success');
-                  } else if (status === 'failed') {
-                    showToast(`Profile link: ${shareUrl}`, 'info');
-                  }
-                });
-              }}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center gap-2"
-            >
-              <Share2 className="w-4 h-4" />
-              <span>Share Profile</span>
-            </button>
-
-            {canEditBot && (
-              <button
-                onClick={() => setEditBotOpen((v) => !v)}
-                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm font-medium inline-flex items-center gap-2"
-              >
-                {editBotOpen ? <X className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
-                <span>{editBotOpen ? 'Cancel Edit' : 'Edit Bot Info'}</span>
-              </button>
-            )}
-
-            {!isMe && currentUser && !profile.isNonRepliable && (
-              <>
-                <button
-                  onClick={() => void toggleBlock()}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/30 text-sm font-medium text-red-600 inline-flex items-center gap-2"
-                >
-                  <Ban className="w-4 h-4" />
-                  <span>{isBlockedByMe ? 'Unblock' : 'Block'}</span>
-                </button>
-                <button
-                  onClick={() => setReportOpen(true)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/30 text-sm font-medium text-red-600 inline-flex items-center gap-2"
-                >
-                  <Flag className="w-4 h-4" />
-                  <span>Report</span>
-                </button>
-              </>
-            )}
           </div>
 
           {canEditBot && editBotOpen && (
-            <form onSubmit={handleSaveBotInfo} className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <form onSubmit={handleSaveBotInfo} className="px-5 sm:px-7 py-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Edit Bot Information</h3>
 
               <div>
@@ -447,6 +592,20 @@ export function UserProfilePage() {
         targetId={profile.uid}
         targetName={`@${profile.username}`}
         onClose={() => setReportOpen(false)}
+      />
+
+      <StoryComposerModal
+        open={storyComposerOpen}
+        onClose={() => setStoryComposerOpen(false)}
+        onCreated={() => void loadProfileStories()}
+      />
+
+      <StoryViewerModal
+        groups={profileStoryGroups}
+        startGroupIndex={storyViewerOpen ? 0 : null}
+        onClose={() => setStoryViewerOpen(false)}
+        onStoriesChanged={() => void loadProfileStories()}
+        onAddStory={isMe ? () => setStoryComposerOpen(true) : undefined}
       />
     </div>
   );

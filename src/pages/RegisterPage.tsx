@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Eye, EyeOff, KeyRound, Loader2, Phone, ShieldCheck, X } from 'lucide-react';
 import { ChatBoatLogo } from '../components/ChatBoatLogo';
+import { OtpSixBoxInput } from '../components/OtpSixBoxInput';
 import { ApiError, apiFetch, setSessionToken } from '../lib/api';
 import { COUNTRY_CODES, parsePhoneInput, UNKNOWN_COUNTRY_CODE } from '../lib/phone';
 import { useAuth } from '../contexts/AuthContext';
@@ -341,15 +342,11 @@ export function RegisterPage() {
                       {requestingOtp ? 'Sending...' : 'Resend OTP'}
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
+                  <OtpSixBoxInput
+                    idPrefix="register-otp"
                     value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="6-digit OTP from Admin Panel"
-                    className="w-full px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sm font-mono tracking-widest text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                    onChange={setOtpCode}
+                    disabled={submitting || requestingOtp}
                   />
                   <p className="text-[11px] text-sky-700 dark:text-sky-300">
                     The 6-digit OTP was sent to the ChatBoat Admin Panel for{' '}

@@ -223,6 +223,7 @@ export function AdminUsersPage() {
                   {u.isBot ? (
                     <>
                       <p className="font-medium text-slate-700 dark:text-slate-300">Official Bot</p>
+                      {u.userId && <p className="font-mono text-[11px] text-slate-500 tabular-nums">ID: {u.userId}</p>}
                       <p>Verified Bot · {u.isBanned ? 'BANNED' : 'Active'}</p>
                     </>
                   ) : (
@@ -392,6 +393,9 @@ export function AdminUsersPage() {
                       {u.isBot ? (
                         <>
                           <p className="font-medium text-slate-700 dark:text-slate-300">Official Bot</p>
+                          {u.userId && (
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">ID: {u.userId}</p>
+                          )}
                           <p className="mt-0.5">Verified Bot · {u.isBanned ? 'BANNED' : 'Active'}</p>
                         </>
                       ) : (

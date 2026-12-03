@@ -2,14 +2,19 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  AtSign,
   Camera,
   Copy,
+  Edit3,
   Flag,
-  Globe,
+  Hash,
+  Info,
+  Link2,
   Loader2,
   Lock,
   LogOut,
   MessageSquare,
+  Share2,
   Shield,
   ShieldOff,
   Trash2,
@@ -17,6 +22,7 @@ import {
   UserPlus,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { apiFetch, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
@@ -24,7 +30,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Group, GroupMember } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
-import { EntityName } from '../components/EntityBadges';
+import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
 import { ConfirmDialog, ReportModal } from '../components/Modals';
 
 export function GroupInfoPage() {
@@ -84,16 +90,18 @@ export function GroupInfoPage() {
       setEditAllowMsgs(gRes.group.allowMemberMessages);
       setEditAllowInvites(gRes.group.allowMemberInvites);
 
-      if (!gRes.group.isPrivate || gRes.group.isMember || user?.isOwner) {
+      if (user && (!gRes.group.isPrivate || gRes.group.isMember || user?.isOwner)) {
         const mRes = await apiFetch<{ members: GroupMember[] }>(`/api/groups/${gRes.group.groupId}/members`);
         setMembers(mRes.members);
+      } else {
+        setMembers([]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Group unavailable');
     } finally {
       setLoading(false);
     }
-  }, [groupId, inviteCode, username, user?.isOwner]);
+  }, [groupId, inviteCode, username, user]);
 
   useEffect(() => {
     void loadInfo();
@@ -148,6 +156,10 @@ export function GroupInfoPage() {
 
   const handleJoin = async () => {
     if (!group) return;
+    if (!user) {
+      navigate('/login');
+      return;
+    }
     try {
       const endpoint = inviteCode
         ? `/api/groups/invite/${inviteCode}/join`
@@ -314,24 +326,49 @@ export function GroupInfoPage() {
   const shareLink = group.isPrivate
     ? buildShareUrl(`/groups/join/${group.inviteCode}`)
     : buildShareUrl(`/g/${group.username}`);
+  const canShowInviteRow = Boolean(
+    group.isPrivate && group.inviteCode && (isAdmin || (group.isMember && group.allowMemberInvites))
+  );
+  const canShareGroup = Boolean(
+    (group.isMember && (!group.isPrivate || (Boolean(group.inviteCode) && (isAdmin || group.allowMemberInvites)))) ||
+      (!group.isPrivate && Boolean(group.username))
+  );
+  const canReportGroup = Boolean(!isOwner && user);
+
+  const actionCount =
+    1 + // Open Group Chat OR Join
+    (group.isMember ? 1 : 0) + // Mute / Unmute
+    (isAdmin ? 1 : 0) + // Edit
+    (group.isMember && !isOwner ? 1 : 0) + // Leave
+    (isOwner ? 1 : 0) + // Delete
+    (canReportGroup ? 1 : 0); // Report
+
+  const actionGridCols =
+    actionCount >= 5
+      ? 'grid-cols-5'
+      : actionCount === 4
+        ? 'grid-cols-4'
+        : actionCount === 3
+          ? 'grid-cols-3'
+          : actionCount === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-1';
 
   return (
     <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-8">
-      <div className="max-w-3xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
-          <button
-            onClick={() => navigate(group.isMember ? `/groups/${group.groupId}` : '/search')}
-            className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-white"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
-        </div>
+      <div className="max-w-xl mx-auto space-y-5">
+        <button
+          onClick={() => navigate(group.isMember ? `/groups/${group.groupId}` : '/app')}
+          className="inline-flex items-center gap-2 min-h-[40px] text-sm font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back</span>
+        </button>
 
-        {/* Group Summary Card */}
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-2xs space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-            <div className="relative inline-flex w-fit">
+        {/* Telegram-style Group Profile Card */}
+        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+          <div className="bg-gradient-to-b from-sky-500/12 via-sky-500/4 to-transparent dark:from-sky-500/15 dark:via-sky-950/20 dark:to-transparent px-4 sm:px-7 pt-8 pb-6 text-center">
+            <div className="relative inline-flex rounded-full ring-4 ring-white dark:ring-slate-900">
               <Avatar src={group.photoURL} name={group.name} size="xl" />
               {isAdmin && (
                 <label
@@ -358,41 +395,145 @@ export function GroupInfoPage() {
               )}
             </div>
 
-            <div className="flex-1 min-w-0">
+            {groupPhotoPct !== null && (
+              <p className="mt-2 text-xs text-sky-600 font-medium">Uploading picture ({groupPhotoPct}%)...</p>
+            )}
+
+            <div className="mt-4 flex flex-col items-center gap-1">
               <EntityName
                 name={group.name}
                 isOfficial={group.isOfficial}
                 isVerified={group.isVerified}
-                badgeSize={18}
+                badgeSize={19}
+                className="justify-center"
                 nameClassName="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white"
               />
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500">
-                {group.username && (
-                  <>
-                    <span className="font-mono text-sky-600 dark:text-sky-400">@{group.username}</span>
-                    <span>·</span>
-                  </>
-                )}
-                <span className="inline-flex items-center gap-1">
-                  {group.isPrivate ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
-                  {group.isPrivate ? 'Private Group' : 'Public Group'}
-                </span>
-                <span>·</span>
-                <span className="tabular-nums">{group.membersCount} members</span>
-              </div>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                {group.isPrivate ? 'Private Group' : 'Public Group'} · {group.membersCount} members
+              </p>
+            </div>
+
+            {/* Compact Single-Row Telegram Action Tiles */}
+            <div className={`mt-5 grid ${actionGridCols} gap-1.5 sm:gap-2`}>
+              {group.isMember ? (
+                <Link
+                  to={`/groups/${group.groupId}`}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-semibold leading-tight transition-colors whitespace-nowrap"
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span>Chat</span>
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleJoin()}
+                  className="min-h-[48px] px-1.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-semibold leading-tight transition-colors whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4 shrink-0" />
+                  <span>{inviteCode ? 'Accept' : 'Join'}</span>
+                </button>
+              )}
+
+              {group.isMember && (
+                <button
+                  type="button"
+                  onClick={() => void toggleMute()}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                >
+                  {group.isMuted ? (
+                    <Volume2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  )}
+                  <span>{group.isMuted ? 'Unmute' : 'Mute'}</span>
+                </button>
+              )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setEditing((v) => !v)}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                >
+                  {editing ? (
+                    <X className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  ) : (
+                    <Edit3 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  )}
+                  <span>{editing ? 'Cancel' : 'Edit'}</span>
+                </button>
+              )}
+
+              {group.isMember && !isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setLeaveConfirm(true)}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>Leave</span>
+                </button>
+              )}
+
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm(true)}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Delete</span>
+                </button>
+              )}
+
+              {canReportGroup && (
+                <button
+                  type="button"
+                  onClick={() => setReportOpen(true)}
+                  className="min-h-[48px] px-1 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-medium leading-tight transition-colors whitespace-nowrap"
+                >
+                  <Flag className="w-4 h-4 shrink-0" />
+                  <span>Report</span>
+                </button>
+              )}
             </div>
           </div>
 
-          {group.description && (
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{group.description}</p>
+          {group.isOfficial && (
+            <div className="px-5 sm:px-7 pb-4">
+              <OfficialVerificationNotice />
+            </div>
           )}
 
-          {group.isPrivate && group.inviteCode && (isAdmin || (group.isMember && group.allowMemberInvites)) && (
-            <div className="rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Private Group Invite Link
-                </span>
+          {/* Telegram-style Info Rows */}
+          <div className="border-t border-slate-100 dark:border-slate-800">
+            <div className="px-5 sm:px-7 pt-3.5 pb-1">
+              <h2 className="text-xs font-semibold text-sky-600 dark:text-sky-400">Info</h2>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {group.username && !group.isPrivate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(`@${group.username}`).then((ok) => {
+                      showToast(ok ? 'Username copied!' : `Username: @${group.username}`, ok ? 'success' : 'info');
+                    });
+                  }}
+                  className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                >
+                  <AtSign className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-mono font-medium text-sky-600 dark:text-sky-400 truncate">
+                      @{group.username}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Username</p>
+                  </div>
+                  <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
+                </button>
+              )}
+
+              {canShowInviteRow && (
                 <button
                   type="button"
                   onClick={() => {
@@ -400,227 +541,204 @@ export function GroupInfoPage() {
                       showToast(ok ? 'Invite link copied!' : `Invite link: ${shareLink}`, ok ? 'success' : 'info');
                     });
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium"
+                  className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                 >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Link</span>
+                  <Link2 className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-mono font-medium text-sky-600 dark:text-sky-400 truncate">
+                      {shareLink}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Invite Link</p>
+                  </div>
+                  <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
                 </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={shareLink}
-                onFocus={(e) => e.currentTarget.select()}
-                className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-700 dark:text-slate-300"
-              />
-            </div>
-          )}
+              )}
 
-          <div className="flex flex-wrap items-center gap-2.5 pt-2">
-            {group.isMember ? (
-              <Link
-                to={`/groups/${group.groupId}`}
-                className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-2"
-              >
-                <MessageSquare className="w-4 h-4" />
-                <span>Open Group Chat</span>
-              </Link>
-            ) : (
-              <button
-                onClick={() => void handleJoin()}
-                className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-2"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{inviteCode ? 'Accept Invitation & Join' : 'Join Public Group'}</span>
-              </button>
-            )}
-
-            {((group.isMember && (!group.isPrivate || (Boolean(group.inviteCode) && (isAdmin || group.allowMemberInvites)))) ||
-              (!group.isPrivate && Boolean(group.username))) && (
-              <button
-                type="button"
-                onClick={() => {
-                  void shareOrCopy({
-                    title: `${group.name} on ChatBoat`,
-                    text: group.isPrivate ? `Join ${group.name} on ChatBoat` : `Check out ${group.name} on ChatBoat`,
-                    url: shareLink,
-                  }).then((status) => {
-                    if (status === 'copied') {
-                      showToast(group.isPrivate ? 'Invite link copied!' : 'Public group link copied!', 'success');
-                    } else if (status === 'failed') {
-                      showToast(`Group link: ${shareLink}`, 'info');
-                    }
-                  });
-                }}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                <Copy className="w-4 h-4" />
-                <span>{group.isPrivate ? 'Copy Invite Link' : 'Share Link'}</span>
-              </button>
-            )}
-
-            {group.isMember && (
-              <>
+              {group.userId && (
                 <button
-                  onClick={() => void toggleMute()}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(group.userId || '').then((ok) => {
+                      showToast(ok ? 'User ID copied!' : `User ID: ${group.userId}`, ok ? 'success' : 'info');
+                    });
+                  }}
+                  className="group w-full min-h-[58px] px-5 sm:px-7 py-3 flex items-center gap-4 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                 >
-                  {group.isMuted ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                  <span>{group.isMuted ? 'Unmute' : 'Mute'}</span>
+                  <Hash className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-mono font-medium tabular-nums text-slate-900 dark:text-white truncate">
+                      {group.userId}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">User ID</p>
+                  </div>
+                  <Copy className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-colors" />
                 </button>
-                {!isOwner && (
-                  <button
-                    onClick={() => setLeaveConfirm(true)}
-                    className="px-4 py-2.5 rounded-xl border border-red-200 dark:border-red-900/50 text-red-600 text-sm font-medium inline-flex items-center gap-2 hover:bg-red-50 dark:hover:bg-red-950/30"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Leave Group</span>
-                  </button>
-                )}
-              </>
-            )}
+              )}
 
-            {isOwner && (
-              <button
-                onClick={() => setDeleteConfirm(true)}
-                className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-medium inline-flex items-center gap-2"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete Group</span>
-              </button>
-            )}
-
-            {!isOwner && (
-              <button
-                onClick={() => setReportOpen(true)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-red-600 text-sm font-medium inline-flex items-center gap-2 hover:bg-red-50 dark:hover:bg-red-950/30"
-              >
-                <Flag className="w-4 h-4" />
-                <span>Report</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Admin Settings Panel */}
-        {isAdmin && (
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Group Administration</h2>
-              <button
-                onClick={() => setEditing((v) => !v)}
-                className="text-sm font-medium text-sky-600 hover:underline"
-              >
-                {editing ? 'Close Editor' : 'Edit Group Info'}
-              </button>
-            </div>
-
-            {editing && (
-              <form onSubmit={handleSaveSettings} className="space-y-4 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <div>
-                  <label className="block text-xs font-medium mb-1.5">Group Picture</label>
-                  <div className="flex items-center gap-3">
-                    <Avatar src={editPhotoURL} name={editName || group.name} size="md" />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium cursor-pointer">
-                        {groupPhotoPct !== null ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Camera className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {groupPhotoPct !== null
-                            ? `Uploading ${groupPhotoPct}%`
-                            : editPhotoURL
-                              ? 'Change Picture'
-                              : 'Upload Picture'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,image/gif"
-                          className="hidden"
-                          disabled={groupPhotoPct !== null}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            if (f) void handleGroupPhotoChange(f);
-                          }}
-                        />
-                      </label>
-                      {editPhotoURL && (
-                        <button
-                          type="button"
-                          onClick={() => setEditPhotoURL('')}
-                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
+              {group.description && (
+                <div className="min-h-[58px] px-5 sm:px-7 py-3.5 flex items-start gap-4">
+                  <Info className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5" />
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                      {group.description}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Bio</p>
                   </div>
                 </div>
+              )}
+            </div>
+
+            {canShareGroup && (
+              <div className="px-5 sm:px-7 py-4 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void shareOrCopy({
+                      title: `${group.name} on ChatBoat`,
+                      text: group.isPrivate ? `Join ${group.name} on ChatBoat` : `Check out ${group.name} on ChatBoat`,
+                      url: shareLink,
+                    }).then((status) => {
+                      if (status === 'copied') {
+                        showToast(group.isPrivate ? 'Invite link copied!' : 'Group link copied!', 'success');
+                      } else if (status === 'failed') {
+                        showToast(`Group link: ${shareLink}`, 'info');
+                      }
+                    });
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-800 dark:text-slate-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <Share2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>{group.isPrivate ? 'Share Invite Link' : 'Share Group'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {isAdmin && editing && (
+            <form onSubmit={handleSaveSettings} className="px-5 sm:px-7 py-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Edit Group Settings</h3>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">Group Picture</label>
+                <div className="flex items-center gap-3">
+                  <Avatar src={editPhotoURL} name={editName || group.name} size="md" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium cursor-pointer">
+                      {groupPhotoPct !== null ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {groupPhotoPct !== null
+                          ? `Uploading ${groupPhotoPct}%`
+                          : editPhotoURL
+                            ? 'Change Picture'
+                            : 'Upload Picture'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        className="hidden"
+                        disabled={groupPhotoPct !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void handleGroupPhotoChange(f);
+                        }}
+                      />
+                    </label>
+                    {editPhotoURL && (
+                      <button
+                        type="button"
+                        onClick={() => setEditPhotoURL('')}
+                        className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">Group Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+              </div>
+              {!editPrivate ? (
                 <div>
-                  <label className="block text-xs font-medium mb-1">Group Name</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">Group Username</label>
                   <input
                     type="text"
                     required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    minLength={
+                      !group.username || editUsername.trim().toLowerCase() !== group.usernameLowercase
+                        ? user?.isOwner
+                          ? 4
+                          : 6
+                        : 4
+                    }
+                    maxLength={24}
+                    value={editUsername}
+                    onChange={(e) => setEditUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
+                    placeholder="username"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
                   />
-                </div>
-                {!editPrivate ? (
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Group Username</label>
-                    <input
-                      type="text"
-                      required
-                      value={editUsername}
-                      onChange={(e) => setEditUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
-                      placeholder="username"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
-                    />
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">
-                    Private groups use an invite link instead of a public @username.
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {user?.isOwner ? 4 : 6}–24 characters (letters, numbers, underscores).
                   </p>
-                )}
-                <div>
-                  <label className="block text-xs font-medium mb-1">Description</label>
-                  <textarea
-                    rows={2}
-                    value={editDesc}
-                    onChange={(e) => setEditDesc(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-                  />
                 </div>
-                <div className="space-y-2 text-sm">
-                  <label className="flex items-center gap-2.5">
-                    <input type="checkbox" checked={editPrivate} onChange={(e) => setEditPrivate(e.target.checked)} />
-                    <span>Private group (hidden from search)</span>
-                  </label>
-                  <label className="flex items-center gap-2.5">
-                    <input type="checkbox" checked={editAllowMsgs} onChange={(e) => setEditAllowMsgs(e.target.checked)} />
-                    <span>Allow ordinary members to send messages</span>
-                  </label>
-                  <label className="flex items-center gap-2.5">
-                    <input type="checkbox" checked={editAllowInvites} onChange={(e) => setEditAllowInvites(e.target.checked)} />
-                    <span>Allow ordinary members to invite others</span>
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingEdit || groupPhotoPct !== null}
-                  className="w-full sm:w-auto sm:min-w-[190px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium disabled:opacity-50"
-                >
-                  {savingEdit ? 'Saving...' : 'Save Group Settings'}
-                </button>
-              </form>
-            )}
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Private groups use an invite link instead of a public @username.
+                </p>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">Description / Bio</label>
+                <textarea
+                  rows={2}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+              </div>
+              <div className="space-y-2 text-sm">
+                <label className="flex items-center gap-2.5">
+                  <input type="checkbox" checked={editPrivate} onChange={(e) => setEditPrivate(e.target.checked)} />
+                  <span>Private group (hidden from search)</span>
+                </label>
+                <label className="flex items-center gap-2.5">
+                  <input type="checkbox" checked={editAllowMsgs} onChange={(e) => setEditAllowMsgs(e.target.checked)} />
+                  <span>Allow ordinary members to send messages</span>
+                </label>
+                <label className="flex items-center gap-2.5">
+                  <input type="checkbox" checked={editAllowInvites} onChange={(e) => setEditAllowInvites(e.target.checked)} />
+                  <span>Allow ordinary members to invite others</span>
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={savingEdit || groupPhotoPct !== null}
+                className="w-full sm:w-auto sm:min-w-[190px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium disabled:opacity-50"
+              >
+                {savingEdit ? 'Saving...' : 'Save Group Settings'}
+              </button>
+            </form>
+          )}
+        </div>
 
-            {/* Add Member */}
-            <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
+        {/* Add Member Panel (Admins) */}
+        {isAdmin && (
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-sky-600" />
+              <span>Add Group Member</span>
+            </h3>
+            <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <input
                 type="text"
                 value={inviteUsername}
@@ -647,7 +765,14 @@ export function GroupInfoPage() {
               {members.map((m) => (
                 <div key={m.id} className="py-3 flex items-center justify-between gap-3">
                   <Link to={`/u/${m.user?.username || m.uid}`} className="flex items-center gap-3 min-w-0">
-                    <Avatar src={m.user?.photoURL} name={m.user?.displayName || 'Member'} size="sm" isOnline={m.user?.isOnline} />
+                    <Avatar
+                      src={m.user?.photoURL}
+                      name={m.user?.displayName || 'Member'}
+                      size="sm"
+                      isOnline={m.user?.isOnline}
+                      storyCount={m.user?.storyCount}
+                      hasUnviewedStories={m.user?.hasUnviewedStories}
+                    />
                     <div className="min-w-0">
                       <EntityName
                         name={m.user?.displayName || m.uid}

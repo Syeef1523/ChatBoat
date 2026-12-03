@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   Ban,
   Bell,
   Camera,
   Check,
   Copy,
+  FolderKanban,
   Globe,
   Info,
   KeyRound,
@@ -18,17 +21,20 @@ import {
   Moon,
   Palette,
   Phone,
+  Plus,
   Settings as SettingsIcon,
   ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
   User,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
+import { PRESET_CATEGORIES } from '../lib/categories';
 import {
   COUNTRY_CODES,
   OWNER_PHONE_NORMALIZED,
@@ -36,17 +42,19 @@ import {
   splitStoredPhone,
   UNKNOWN_COUNTRY_CODE,
 } from '../lib/phone';
-import type { SessionInfo, ThemePreference, UserPrivate, UserPublic } from '../types/chatboat';
+import type { Channel, Chat, ChatCategory, Group, SessionInfo, ThemePreference, UserPrivate, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
 import { ChatBoatLogo } from '../components/ChatBoatLogo';
 import { ConfirmDialog } from '../components/Modals';
+import { OtpSixBoxInput } from '../components/OtpSixBoxInput';
 
 type SectionId =
   | 'profile'
   | 'edit'
   | 'privacy'
   | 'notifications'
+  | 'categories'
   | 'appearance'
   | 'language'
   | 'blocked'
@@ -89,6 +97,18 @@ export function SettingsPage() {
   const [blockedUsers, setBlockedUsers] = useState<UserPublic[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
 
+  // Chat Categories builder
+  const [savingCategories, setSavingCategories] = useState(false);
+  const [customCatName, setCustomCatName] = useState('');
+  const [customIncludeChats, setCustomIncludeChats] = useState(true);
+  const [customIncludeGroups, setCustomIncludeGroups] = useState(false);
+  const [customIncludeChannels, setCustomIncludeChannels] = useState(false);
+  const [customIncludeBots, setCustomIncludeBots] = useState(false);
+  const [customOnlyUnread, setCustomOnlyUnread] = useState(false);
+  const [customIncludedIds, setCustomIncludedIds] = useState<string[]>([]);
+  const [availableTargets, setAvailableTargets] = useState<Array<{ id: string; label: string; kind: 'chat' | 'group' | 'channel' }>>([]);
+  const [loadingTargets, setLoadingTargets] = useState(false);
+
   // Delete account
   const [deletePass, setDeletePass] = useState('');
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -116,6 +136,36 @@ export function SettingsPage() {
       apiFetch<{ sessions: SessionInfo[] }>('/api/auth/sessions')
         .then((r) => setSessions(r.sessions))
         .catch(() => {});
+    } else if (section === 'categories') {
+      setLoadingTargets(true);
+      Promise.all([
+        apiFetch<{ chats: Chat[] }>('/api/chats').catch(() => ({ chats: [] })),
+        apiFetch<{ groups: Group[] }>('/api/groups').catch(() => ({ groups: [] })),
+        apiFetch<{ channels: Channel[] }>('/api/channels').catch(() => ({ channels: [] })),
+      ])
+        .then(([cRes, gRes, chRes]) => {
+          const targets: Array<{ id: string; label: string; kind: 'chat' | 'group' | 'channel' }> = [
+            ...cRes.chats.map((c) => ({
+              id: c.chatId,
+              label: c.otherUser?.displayName || `@${c.otherUser?.username || 'chat'}`,
+              kind: 'chat' as const,
+            })),
+            ...gRes.groups.map((g) => ({
+              id: g.groupId,
+              label: g.name,
+              kind: 'group' as const,
+            })),
+            ...chRes.channels
+              .filter((ch) => ch.isSubscribed)
+              .map((ch) => ({
+                id: ch.channelId,
+                label: ch.name,
+                kind: 'channel' as const,
+              })),
+          ];
+          setAvailableTargets(targets);
+        })
+        .finally(() => setLoadingTargets(false));
     }
   }, [section]);
 
@@ -261,11 +311,93 @@ export function SettingsPage() {
     );
   };
 
+  const activeCategories = user.chatCategories || [];
+
+  const saveCategories = async (next: ChatCategory[], msg: string) => {
+    setSavingCategories(true);
+    try {
+      await updateMe({ chatCategories: next }, msg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update categories', 'error');
+    } finally {
+      setSavingCategories(false);
+    }
+  };
+
+  const togglePresetCategory = (presetId: (typeof PRESET_CATEGORIES)[number]['id']) => {
+    const preset = PRESET_CATEGORIES.find((p) => p.id === presetId);
+    if (!preset) return;
+    const exists = activeCategories.some((c) => c.id === preset.id);
+    if (exists) {
+      void saveCategories(
+        activeCategories.filter((c) => c.id !== preset.id),
+        `Removed "${preset.name}" category.`
+      );
+    } else {
+      if (activeCategories.length >= 15) {
+        showToast('You can add up to 15 categories.', 'error');
+        return;
+      }
+      void saveCategories(
+        [...activeCategories, { id: preset.id, name: preset.name, kind: preset.kind }],
+        `Added "${preset.name}" category.`
+      );
+    }
+  };
+
+  const moveCategory = (index: number, dir: -1 | 1) => {
+    const target = index + dir;
+    if (target < 0 || target >= activeCategories.length) return;
+    const next = [...activeCategories];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    void saveCategories(next, 'Category order updated.');
+  };
+
+  const handleCreateCustomCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = customCatName.trim();
+    if (!cleanName) {
+      showToast('Please enter a category name.', 'error');
+      return;
+    }
+    if (activeCategories.length >= 15) {
+      showToast('You can add up to 15 categories.', 'error');
+      return;
+    }
+    if (
+      !customIncludeChats &&
+      !customIncludeGroups &&
+      !customIncludeChannels &&
+      !customIncludeBots &&
+      customIncludedIds.length === 0
+    ) {
+      showToast('Select at least one chat type or specific conversation.', 'error');
+      return;
+    }
+    const newCat: ChatCategory = {
+      id: `cat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName.slice(0, 24),
+      kind: 'custom',
+      includeChats: customIncludeChats,
+      includeGroups: customIncludeGroups,
+      includeChannels: customIncludeChannels,
+      includeBots: customIncludeBots,
+      onlyUnread: customOnlyUnread,
+      includedIds: customIncludedIds,
+    };
+    void saveCategories([...activeCategories, newCat], `Added "${newCat.name}" category.`).then(() => {
+      setCustomCatName('');
+      setCustomIncludedIds([]);
+    });
+  };
+
   const navItems: Array<{ id: SectionId; label: string; icon: React.ReactNode }> = [
     { id: 'profile', label: 'My Profile', icon: <User className="w-4 h-4" /> },
     { id: 'edit', label: 'Edit Profile', icon: <Camera className="w-4 h-4" /> },
     { id: 'privacy', label: 'Privacy & Security', icon: <Lock className="w-4 h-4" /> },
     { id: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
+    { id: 'categories', label: 'Chat Categories', icon: <FolderKanban className="w-4 h-4" /> },
     { id: 'appearance', label: 'Appearance', icon: <Palette className="w-4 h-4" /> },
     { id: 'language', label: 'Language', icon: <Globe className="w-4 h-4" /> },
     { id: 'blocked', label: 'Blocked Users', icon: <Ban className="w-4 h-4" /> },
@@ -283,7 +415,7 @@ export function SettingsPage() {
         </h1>
 
         <div className="grid md:grid-cols-12 gap-6 items-start">
-          {/* Navigation Menu (All 12 Items) */}
+          {/* Navigation Menu */}
           <aside className="min-w-0 w-full md:col-span-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2 space-y-0.5">
             {navItems.map((item) => (
               <button
@@ -325,7 +457,14 @@ export function SettingsPage() {
             {section === 'profile' && (
               <div className="space-y-5">
                 <div className="flex items-center gap-4 min-w-0">
-                  <Avatar src={user.photoURL} name={user.displayName} size="xl" isOnline />
+                  <Avatar
+                    src={user.photoURL}
+                    name={user.displayName}
+                    size="xl"
+                    isOnline
+                    storyCount={user.storyCount}
+                    hasUnviewedStories={user.hasUnviewedStories}
+                  />
                   <div className="min-w-0 flex-1">
                     <EntityName
                       name={user.displayName}
@@ -583,15 +722,11 @@ export function SettingsPage() {
                           {requestingPhoneOtp ? 'Sending...' : 'Resend OTP'}
                         </button>
                       </div>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        required
+                      <OtpSixBoxInput
+                        idPrefix="settings-otp"
                         value={phoneOtpCode}
-                        onChange={(e) => setPhoneOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="6-digit OTP from Admin Panel"
-                        className="w-full px-3.5 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sm font-mono tracking-widest"
+                        onChange={setPhoneOtpCode}
+                        disabled={savingPhone || requestingPhoneOtp}
                       />
                     </div>
                   )}
@@ -824,6 +959,222 @@ export function SettingsPage() {
               </div>
             )}
 
+            {section === 'categories' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-lg font-semibold">Chat Categories</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Categories are turned off by default. Add only the tabs you want to show above your chat list.
+                    </p>
+                  </div>
+                  {activeCategories.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={savingCategories}
+                      onClick={() => void saveCategories([], 'All categories removed.')}
+                      className="px-3 py-1.5 rounded-xl border border-red-200 dark:border-red-900/50 text-red-600 text-xs font-medium hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                    >
+                      Clear All
+                    </button>
+                  )}
+                </div>
+
+                {/* Active Categories */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Your Active Categories ({activeCategories.length})
+                  </h3>
+                  {activeCategories.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      No categories added. Your chat list displays all chats, groups, and channels together without category tabs.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                      {activeCategories.map((cat, idx) => (
+                        <div key={cat.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{cat.name}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {cat.kind === 'custom'
+                                ? [
+                                    cat.includeChats && 'Private',
+                                    cat.includeGroups && 'Groups',
+                                    cat.includeChannels && 'Channels',
+                                    cat.includeBots && 'Bots',
+                                    cat.onlyUnread && 'Unread only',
+                                    cat.includedIds && cat.includedIds.length > 0 && `${cat.includedIds.length} selected`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || 'Custom filter'
+                                : PRESET_CATEGORIES.find((p) => p.id === cat.id)?.description || 'Preset category'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingCategories || idx === 0}
+                              onClick={() => moveCategory(idx, -1)}
+                              title="Move left/up"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingCategories || idx === activeCategories.length - 1}
+                              onClick={() => moveCategory(idx, 1)}
+                              title="Move right/down"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingCategories}
+                              onClick={() =>
+                                void saveCategories(
+                                  activeCategories.filter((c) => c.id !== cat.id),
+                                  `Removed "${cat.name}" category.`
+                                )
+                              }
+                              title="Remove category"
+                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick-Add Preset Categories */}
+                <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Quick-Add Categories</h3>
+                  <div className="grid sm:grid-cols-2 gap-2.5">
+                    {PRESET_CATEGORIES.map((preset) => {
+                      const added = activeCategories.some((c) => c.id === preset.id);
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={savingCategories}
+                          onClick={() => togglePresetCategory(preset.id)}
+                          className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                            added
+                              ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40'
+                              : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white">{preset.name}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{preset.description}</p>
+                          </div>
+                          <span
+                            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                              added
+                                ? 'bg-sky-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {added ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                            <span>{added ? 'Added' : 'Add'}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Create Custom Category */}
+                <form
+                  onSubmit={handleCreateCustomCategory}
+                  className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                >
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Create Custom Category</h3>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={customCatName}
+                    onChange={(e) => setCustomCatName(e.target.value)}
+                    placeholder="Category name (e.g. Work, Friends, News)"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      ['Private Chats', customIncludeChats, setCustomIncludeChats] as const,
+                      ['Groups', customIncludeGroups, setCustomIncludeGroups] as const,
+                      ['Channels', customIncludeChannels, setCustomIncludeChannels] as const,
+                      ['Bots', customIncludeBots, setCustomIncludeBots] as const,
+                      ['Unread Only', customOnlyUnread, setCustomOnlyUnread] as const,
+                    ].map(([label, checked, setter]) => (
+                      <label
+                        key={label}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => setter(e.target.checked)}
+                          className="accent-sky-600"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+
+                  {!loadingTargets && availableTargets.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-slate-500">
+                        Or pick specific conversations (optional):
+                      </p>
+                      <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 p-2 space-y-1">
+                        {availableTargets.map((item) => {
+                          const picked = customIncludedIds.includes(item.id);
+                          return (
+                            <label
+                              key={item.id}
+                              className="flex items-center justify-between px-2 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 text-xs cursor-pointer"
+                            >
+                              <span className="truncate">
+                                {item.label}{' '}
+                                <span className="text-[10px] text-slate-400 capitalize">({item.kind})</span>
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={picked}
+                                onChange={() =>
+                                  setCustomIncludedIds((prev) =>
+                                    prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]
+                                  )
+                                }
+                                className="accent-sky-600"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingCategories || !customCatName.trim()}
+                    className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Category</span>
+                  </button>
+                </form>
+              </div>
+            )}
+
             {section === 'appearance' && (
               <div className="space-y-4">
                 <h2 className="text-lg font-semibold">Appearance</h2>
@@ -879,7 +1230,13 @@ export function SettingsPage() {
                     {blockedUsers.map((bu) => (
                       <div key={bu.uid} className="py-3 flex items-center justify-between gap-3 min-w-0">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <Avatar src={bu.photoURL} name={bu.displayName} size="sm" />
+                          <Avatar
+                            src={bu.photoURL}
+                            name={bu.displayName}
+                            size="sm"
+                            storyCount={bu.storyCount}
+                            hasUnviewedStories={bu.hasUnviewedStories}
+                          />
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-medium truncate">{bu.displayName}</p>
                             <p className="text-xs font-mono text-slate-500 truncate">@{bu.username}</p>

@@ -2,23 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   Archive,
-  ArrowLeft,
   Ban,
   Camera,
   Check,
   CheckCheck,
+  ChevronLeft,
   Copy,
   Edit3,
   Flag,
   Forward,
-  Image as ImageIcon,
   Info,
   Loader2,
-  MoreVertical,
   Pin,
   Reply,
   Search,
-  Send,
   ShieldCheck,
   Trash2,
   Volume2,
@@ -27,14 +24,27 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { ApiError, apiFetch, formatMessageTime, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
+import { ApiError, apiFetch, formatMessageTime, formatRelativeTime, getMessageGapClass, uploadImageWithProgress } from '../lib/api';
 import { copyTextToClipboard } from '../lib/share';
 import { useLongPressSelection } from '../lib/useLongPress';
-import type { Chat, Message, UserPublic } from '../types/chatboat';
+import type { Chat, Message, StoryFeedGroup, StoryItem, UserPublic } from '../types/chatboat';
 import { Avatar, ResolvedImage } from '../components/Avatar';
 import { EntityName } from '../components/EntityBadges';
 import { MentionText } from '../components/MentionText';
 import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
+import { StoryComposerModal, StoryViewerModal } from '../components/StoriesUI';
+import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
+import {
+  MessagePhotoGrid,
+  StagedPhotosBar,
+  getMessagePhotoList,
+  getPhotoSummaryText,
+  revokePhotoList,
+  stageMultiPhotoFiles,
+  uploadMultipleImagesWithProgress,
+  type MultiUploadProgress,
+  type StagedPhoto,
+} from '../components/MultiPhotoUI';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
@@ -60,13 +70,12 @@ export function PrivateChatPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [infoOpen, setInfoOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [typingUser, setTypingUser] = useState<string | null>(null);
   const [activeMsgMenu, setActiveMsgMenu] = useState<string | null>(null);
 
   // Image attachment state (staged before sending)
-  const [stagedImage, setStagedImage] = useState<{ file: File; previewUrl: string } | null>(null);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [stagedPhotos, setStagedPhotos] = useState<StagedPhoto[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<MultiUploadProgress | null>(null);
   const [uploadErr, setUploadErr] = useState('');
 
   // Owner-only Bot Info edit state
@@ -79,9 +88,12 @@ export function PrivateChatPage() {
   const [savingBot, setSavingBot] = useState(false);
 
   // Modals
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ images: string[]; index: number } | null>(null);
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
+  const [storyViewerGroup, setStoryViewerGroup] = useState<StoryFeedGroup | null>(null);
+  const [storyTargetId, setStoryTargetId] = useState<string | null>(null);
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -100,6 +112,8 @@ export function PrivateChatPage() {
   const wasNearBottomRef = useRef(true);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const stagedPhotosRef = useRef<StagedPhoto[]>([]);
+  stagedPhotosRef.current = stagedPhotos;
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -110,29 +124,41 @@ export function PrivateChatPage() {
 
   useEffect(() => {
     return () => {
-      if (stagedImage?.previewUrl) URL.revokeObjectURL(stagedImage.previewUrl);
+      revokePhotoList(stagedPhotosRef.current);
     };
-  }, [stagedImage]);
-
-  const clearStagedImage = useCallback(() => {
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return null;
-    });
-    setUploadErr('');
-    setUploadPct(null);
   }, []);
 
-  const stageImageFile = (file: File) => {
-    const previewUrl = URL.createObjectURL(file);
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return { file, previewUrl };
+  const clearStagedPhotos = useCallback(() => {
+    setStagedPhotos((prev) => {
+      revokePhotoList(prev);
+      return [];
     });
-    setEditingMsg(null);
     setUploadErr('');
-    setTimeout(() => composerInputRef.current?.focus(), 0);
-  };
+    setUploadProgress(null);
+  }, []);
+
+  const removeStagedPhoto = useCallback((id: string) => {
+    setStagedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+    setUploadErr('');
+  }, []);
+
+  const stageImageFiles = useCallback(
+    (files: FileList | File[]) => {
+      setStagedPhotos((prev) =>
+        stageMultiPhotoFiles(files, prev, (msg) => {
+          setUploadErr(msg);
+          showToast(msg, 'error');
+        })
+      );
+      setEditingMsg(null);
+      setTimeout(() => composerInputRef.current?.focus(), 0);
+    },
+    [showToast]
+  );
 
   const loadChat = useCallback(
     async (q = '') => {
@@ -292,6 +318,13 @@ export function PrivateChatPage() {
       }
     });
 
+    const unsubStoryUpdated = subscribeWs('story:updated', (payload) => {
+      const data = payload as { authorId?: string };
+      if (data?.authorId && data.authorId === chat?.otherUser?.uid) {
+        void loadChat(searchOpen ? searchQuery : '');
+      }
+    });
+
     return () => {
       unsubMsg();
       unsubUpd();
@@ -301,8 +334,9 @@ export function PrivateChatPage() {
       unsubPresence();
       unsubDeleted();
       unsubUserUpdated();
+      unsubStoryUpdated();
     };
-  }, [chatId, chat?.otherUser?.uid, subscribeWs, user?.uid, navigate, showToast, outletCtx]);
+  }, [chatId, chat?.otherUser?.uid, subscribeWs, user?.uid, navigate, showToast, outletCtx, loadChat, searchOpen, searchQuery]);
 
   // Serverless / HTTP polling fallback when WebSocket is inactive
   useEffect(() => {
@@ -427,6 +461,38 @@ export function PrivateChatPage() {
     }
   };
 
+  const openUserStory = useCallback(
+    async (authorUid: string, storyId?: string) => {
+      if (!authorUid) return;
+      try {
+        const res = await apiFetch<{ stories: StoryItem[]; author?: UserPublic }>(
+          `/api/users/${authorUid}/stories`
+        );
+        const stories = res.stories || [];
+        if (stories.length === 0 || (storyId && !stories.some((s) => s.storyId === storyId))) {
+          showToast('This story is no longer available or has expired.', 'info');
+          return;
+        }
+        const fallbackAuthor =
+          res.author ||
+          (authorUid === user?.uid && user ? user : chat?.otherUser || null);
+        if (!fallbackAuthor) return;
+
+        setStoryTargetId(storyId || null);
+        setStoryViewerGroup({
+          authorId: authorUid,
+          author: fallbackAuthor,
+          stories,
+          hasUnviewed: stories.some((s) => !s.viewedByMe),
+          latestAt: stories[stories.length - 1].createdAt,
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to open story', 'error');
+      }
+    },
+    [chat?.otherUser, showToast, user]
+  );
+
   const handleTypingChange = (val: string) => {
     setText(val);
     if (!chatId) return;
@@ -440,9 +506,9 @@ export function PrivateChatPage() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatId || sending) return;
-    if (!text.trim() && !stagedImage) return;
+    if (!text.trim() && stagedPhotos.length === 0) return;
 
-    if (editingMsg && !stagedImage) {
+    if (editingMsg && stagedPhotos.length === 0) {
       setSending(true);
       try {
         const res = await apiFetch<{ message: Message }>(
@@ -467,6 +533,7 @@ export function PrivateChatPage() {
       type: 'text' | 'image';
       text: string;
       imageURL?: string;
+      imageURLs?: string[];
       replyToId: string | null;
     }): Promise<{ message: Message }> => {
       try {
@@ -488,14 +555,15 @@ export function PrivateChatPage() {
       }
     };
 
-    if (stagedImage) {
+    if (stagedPhotos.length > 0) {
       setUploadErr('');
-      setUploadPct(0);
+      setUploadProgress({ current: 1, total: stagedPhotos.length, percent: 0 });
       try {
-        const uploaded = await uploadImageWithProgress(stagedImage.file, 'chat', (pct) => setUploadPct(pct));
+        const uploadedUrls = await uploadMultipleImagesWithProgress(stagedPhotos, 'chat', setUploadProgress);
         const res = await postChatMessage({
           type: 'image',
-          imageURL: uploaded.url,
+          imageURL: uploadedUrls[0],
+          imageURLs: uploadedUrls,
           text: text.trim(),
           replyToId: replyTo?.messageId || null,
         });
@@ -504,14 +572,14 @@ export function PrivateChatPage() {
         );
         setText('');
         setReplyTo(null);
-        clearStagedImage();
+        clearStagedPhotos();
         outletCtx?.refreshSidebar?.();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Image upload failed';
         setUploadErr(msg);
         showToast(msg, 'error');
       } finally {
-        setUploadPct(null);
+        setUploadProgress(null);
         setSending(false);
       }
       return;
@@ -666,17 +734,17 @@ export function PrivateChatPage() {
       <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-50 dark:bg-slate-950">
         {/* Top Bar (or Long-Press Selection Bar) */}
         {isSelectionMode ? (
-          <header className="shrink-0 h-16 px-4 bg-sky-50 dark:bg-sky-950/50 border-b border-sky-200 dark:border-sky-900 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+          <header className="shrink-0 h-14 px-3 sm:px-4 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-2 z-20">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedMsgIds([])}
                 aria-label="Cancel selection"
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-sky-100 dark:hover:bg-sky-900/50"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
-              <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+              <span className="text-[15px] font-semibold text-slate-900 dark:text-white tabular-nums">
                 {selectedMessages.length} selected
               </span>
             </div>
@@ -692,9 +760,9 @@ export function PrivateChatPage() {
                     setSelectedMsgIds([]);
                     setTimeout(() => composerInputRef.current?.focus(), 0);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
                 >
-                  <Edit3 className="w-3.5 h-3.5 text-sky-600" />
+                  <Edit3 className="w-3.5 h-3.5" />
                   <span>Edit</span>
                 </button>
               )}
@@ -711,16 +779,16 @@ export function PrivateChatPage() {
                     });
                     setSelectedMsgIds([]);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
                 >
-                  <Copy className="w-3.5 h-3.5 text-sky-600" />
+                  <Copy className="w-3.5 h-3.5" />
                   <span>Copy</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setDeleteMsgsModal({ open: true, deleting: false })}
-                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete</span>
@@ -728,153 +796,84 @@ export function PrivateChatPage() {
             </div>
           </header>
         ) : (
-        <header className="shrink-0 h-16 px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="shrink-0 h-14 px-2.5 sm:px-4 bg-[#F7F7F8]/90 dark:bg-slate-900/85 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] grid grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 z-20">
+          <div className="flex items-center justify-start">
             <Link
               to="/app"
               aria-label="Back to chats"
-              className="lg:hidden min-w-[40px] min-h-[40px] -ml-2 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden w-10 h-10 -ml-1 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ChevronLeft className="w-6 h-6 stroke-[2.3]" />
             </Link>
+            <button
+              type="button"
+              onClick={() => setInfoOpen((v) => !v)}
+              title="Conversation Info"
+              aria-label="Conversation Info"
+              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+            >
+              <Info className="w-[18px] h-[18px]" />
+            </button>
+          </div>
+
+          <div className="min-w-0 max-w-[64vw] sm:max-w-md flex justify-center">
             {other ? (
-              <Link to={`/u/${other.username}`} className="flex items-center gap-3 min-w-0">
-                <Avatar src={other.photoURL} name={other.displayName} size="sm" isOnline={other.isOnline} />
-                <div className="min-w-0">
-                  <EntityName
-                    name={other.displayName}
-                    isOfficial={other.isOfficial}
-                    isVerified={other.isVerified}
-                    badgeSize={15}
-                    nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
-                  />
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {isNonRepliable
-                      ? 'Official notification bot · Non-repliable'
-                      : typingUser
-                        ? `${typingUser} is typing...`
-                        : other.isOnline
-                          ? 'Online'
-                          : other.lastSeen
-                            ? `Last seen ${formatRelativeTime(other.lastSeen)}`
-                            : `@${other.username}`}
-                  </p>
-                </div>
+              <Link
+                to={`/u/${other.username}`}
+                className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+              >
+                <EntityName
+                  name={other.displayName}
+                  isOfficial={other.isOfficial}
+                  isVerified={other.isVerified}
+                  badgeSize={14}
+                  className="justify-center"
+                  nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
+                />
+                <p
+                  className={`text-[11px] leading-tight truncate max-w-full ${
+                    !isNonRepliable && (typingUser || other.isOnline)
+                      ? 'font-medium text-[#007AFF] dark:text-[#0A84FF]'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {isNonRepliable
+                    ? 'Official notification bot'
+                    : typingUser
+                      ? `${typingUser} is typing...`
+                      : other.isOnline
+                        ? 'online'
+                        : other.lastSeen
+                          ? `last seen ${formatRelativeTime(other.lastSeen)}`
+                          : `@${other.username}`}
+                </p>
               </Link>
             ) : (
-              <div className="h-5 w-32 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+              <div className="flex flex-col items-center gap-1">
+                <div className="h-3.5 w-28 rounded-full bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                <div className="h-2.5 w-20 rounded-full bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 relative">
-            <button
-              onClick={() => setSearchOpen((v) => !v)}
-              title="Search in conversation"
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <Search className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setInfoOpen((v) => !v)}
-              title="Conversation Info"
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <Info className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setMenuOpen((v) => !v)}
-              title="More options"
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
-
-            {menuOpen && (
-              <div className="absolute right-0 top-12 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1.5 z-30 text-sm">
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void toggleChatPref({ pinned: !isPinned });
-                  }}
-                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                >
-                  <Pin className="w-4 h-4" />
-                  <span>{isPinned ? 'Unpin Chat' : 'Pin Chat'}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void toggleChatPref({ muted: !isMuted });
-                  }}
-                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                >
-                  {isMuted ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                  <span>{isMuted ? 'Unmute Chat' : 'Mute Chat'}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void toggleChatPref({ archived: !isArchived });
-                  }}
-                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                >
-                  <Archive className="w-4 h-4" />
-                  <span>{isArchived ? 'Unarchive Chat' : 'Archive Chat'}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setConfirmState({
-                      open: true,
-                      title: 'Clear Chat History',
-                      message: 'Remove all messages from your view of this conversation?',
-                      onConfirm: async () => {
-                        await apiFetch(`/api/chats/${chatId}/clear`, { method: 'POST' });
-                        setMessages([]);
-                        setConfirmState(null);
-                      },
-                    });
-                  }}
-                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Clear History</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setDeleteChatModal({ open: true, deleteForBoth: false, deleting: false });
-                  }}
-                  className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Delete Chat</span>
-                </button>
-                {!isNonRepliable && (
-                  <>
-                    <button
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void toggleBlock();
-                      }}
-                      className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                    >
-                      <Ban className="w-4 h-4" />
-                      <span>{blockedByMe ? 'Unblock User' : 'Block User'}</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setReportOpen(true);
-                      }}
-                      className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                    >
-                      <Flag className="w-4 h-4" />
-                      <span>Report User</span>
-                    </button>
-                  </>
-                )}
-              </div>
+          <div className="flex items-center justify-end">
+            {other && (
+              <button
+                type="button"
+                onClick={() => setInfoOpen((v) => !v)}
+                title="Contact Info"
+                aria-label="Contact Info"
+                className="rounded-full hover:opacity-90 active:scale-95 transition-all shrink-0"
+              >
+                <Avatar
+                  src={other.photoURL}
+                  name={other.displayName}
+                  size="sm"
+                  isOnline={other.isOnline}
+                  storyCount={other.storyCount}
+                  hasUnviewedStories={other.hasUnviewedStories}
+                />
+              </button>
             )}
           </div>
         </header>
@@ -882,25 +881,27 @@ export function PrivateChatPage() {
 
         {/* Search Bar */}
         {searchOpen && (
-          <div className="px-4 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
-            <Search className="w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search messages in this chat..."
-              className="flex-1 bg-transparent text-sm focus:outline-none"
-            />
+          <div className="px-3.5 py-2 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] flex items-center gap-2">
+            <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.08]">
+              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search messages..."
+                className="flex-1 bg-transparent text-sm focus:outline-none"
+              />
+            </div>
             <button
               onClick={() => {
                 setSearchOpen(false);
                 setSearchQuery('');
                 void loadChat('');
               }}
-              className="text-slate-400 hover:text-slate-600"
+              className="text-xs font-medium text-[#007AFF] dark:text-[#0A84FF] px-2 py-1 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
             >
-              <X className="w-4 h-4" />
+              Cancel
             </button>
           </div>
         )}
@@ -913,7 +914,9 @@ export function PrivateChatPage() {
               <div className="min-w-0">
                 <span className="font-semibold text-sky-700 dark:text-sky-300">Pinned Message · </span>
                 <span className="text-slate-600 dark:text-slate-300 truncate">
-                  {pinnedMessage.type === 'image' ? 'Photo' : pinnedMessage.text}
+                  {pinnedMessage.type === 'image'
+                    ? getPhotoSummaryText(pinnedMessage, 'Photo')
+                    : pinnedMessage.text}
                 </span>
               </div>
             </div>
@@ -939,10 +942,10 @@ export function PrivateChatPage() {
             const el = e.currentTarget;
             wasNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 140;
           }}
-          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-4 space-y-3"
+          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-4"
         >
           {hasMore && (
-            <div className="text-center pb-2">
+            <div className="text-center pb-3">
               <button
                 onClick={loadOlder}
                 disabled={loadingOlder}
@@ -968,16 +971,25 @@ export function PrivateChatPage() {
                 : 'No messages yet. Say hello to start the conversation.'}
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, idx) => {
+              const prevMsg = idx > 0 ? messages[idx - 1] : null;
+              const gapClass = getMessageGapClass(
+                prevMsg?.createdAt,
+                msg.createdAt,
+                Boolean(prevMsg && prevMsg.senderId === msg.senderId)
+              );
               const isMine = msg.senderId === uid;
               const isReadByOther = other ? msg.readBy.includes(other.uid) : false;
               const isSelected = selectedMsgIds.includes(msg.messageId);
+              const photoList = msg.type === 'image' && !msg.deletedAt ? getMessagePhotoList(msg) : [];
+              const hasPhotos = photoList.length > 0;
+              const isPurePhotoBubble = hasPhotos && !msg.text;
 
               return (
                 <div
                   key={msg.messageId}
                   {...getItemProps(msg.messageId, !msg.deletedAt)}
-                  className={`group flex items-end gap-2 select-none transition-colors ${
+                  className={`group flex items-end gap-2 select-none transition-colors ${gapClass} ${
                     isMine ? 'justify-end' : 'justify-start'
                   } ${isSelected ? 'bg-sky-500/10 dark:bg-sky-400/10 rounded-2xl px-2 py-1' : ''}`}
                 >
@@ -1001,7 +1013,13 @@ export function PrivateChatPage() {
                         if (target?.closest('a, button, img[data-lightbox="true"]')) return;
                         setActiveMsgMenu((prev) => (prev === msg.messageId ? null : msg.messageId));
                       }}
-                      className={`w-fit max-w-full rounded-2xl px-3.5 py-2.5 text-sm shadow-2xs ${
+                      className={`relative w-fit max-w-full rounded-2xl text-sm shadow-2xs ${
+                        hasPhotos
+                          ? isPurePhotoBubble && !msg.forwardedFrom && !msg.replyTo
+                            ? 'p-0.5'
+                            : 'p-1'
+                          : 'px-3.5 py-2.5'
+                      } ${
                         !msg.deletedAt && !isSelectionMode ? 'cursor-pointer ' : ''
                       }${
                         isSelected ? 'ring-2 ring-sky-500 ' : ''
@@ -1015,7 +1033,7 @@ export function PrivateChatPage() {
                     >
                       {msg.forwardedFrom && !msg.deletedAt && (
                         <p
-                          className={`text-[11px] mb-1 ${
+                          className={`text-[11px] mb-1 ${hasPhotos ? 'px-2 pt-1' : ''} ${
                             isMine ? 'text-sky-100' : 'text-sky-600 dark:text-sky-400'
                           }`}
                         >
@@ -1024,35 +1042,64 @@ export function PrivateChatPage() {
                       )}
 
                       {msg.replyTo && !msg.deletedAt && (
-                        <div
-                          className={`mb-2 px-2.5 py-1.5 rounded-xl text-xs ${
-                            isMine
-                              ? 'bg-sky-700/60 text-sky-50'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          <p className="font-semibold">{msg.replyTo.senderName}</p>
-                          <p className="truncate">{msg.replyTo.text}</p>
-                        </div>
+                        msg.replyTo.storyId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openUserStory(msg.replyTo!.senderId, msg.replyTo!.storyId);
+                            }}
+                            className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 transition-colors ${
+                              isMine
+                                ? 'bg-sky-700/60 hover:bg-sky-700/80 text-sky-50 border-sky-200/80'
+                                : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-600 dark:text-slate-300 border-sky-500'
+                            }`}
+                          >
+                            {msg.replyTo.storyImageURL && (
+                              <ResolvedImage
+                                src={msg.replyTo.storyImageURL}
+                                alt={msg.replyTo.senderName}
+                                className="w-8 h-8 rounded-lg object-cover shrink-0 bg-black/20"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold truncate">{msg.replyTo.senderName}</p>
+                              <p className="truncate opacity-90">{msg.replyTo.text}</p>
+                            </div>
+                          </button>
+                        ) : (
+                          <div
+                            className={`mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 ${
+                              isMine
+                                ? 'bg-sky-700/60 text-sky-50 border-sky-200/80'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-sky-500'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold truncate">{msg.replyTo.senderName}</p>
+                              <p className="truncate opacity-90">{msg.replyTo.text}</p>
+                            </div>
+                          </div>
+                        )
                       )}
 
-                      {msg.type === 'image' && msg.imageURL && !msg.deletedAt && (
-                        <ResolvedImage
-                          src={msg.imageURL}
+                      {hasPhotos && (
+                        <MessagePhotoGrid
+                          images={photoList}
                           alt={msg.text || 'Shared photo'}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          data-lightbox="true"
-                          onClick={() => {
+                          onOpenPhoto={(images, index) => {
                             setActiveMsgMenu(null);
-                            setLightboxSrc(msg.imageURL);
+                            setLightboxState({ images, index });
                           }}
-                          className="rounded-xl max-h-72 w-auto object-cover cursor-pointer mb-1.5"
                         />
                       )}
 
                       {msg.text && (
-                        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                        <p
+                          className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed ${
+                            hasPhotos ? 'px-2.5 pt-1.5' : ''
+                          }`}
+                        >
                           {msg.deletedAt ? (
                             msg.text
                           ) : (
@@ -1068,17 +1115,27 @@ export function PrivateChatPage() {
                         </p>
                       )}
 
-                      <div
-                        className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] tabular-nums ${
-                          isMine ? 'text-sky-100/85' : 'text-slate-400'
-                        }`}
-                      >
-                        {msg.editedAt && <span>edited</span>}
-                        <span>{formatMessageTime(msg.createdAt)}</span>
-                        {isMine &&
-                          !msg.deletedAt &&
-                          (isReadByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
-                      </div>
+                      {isPurePhotoBubble ? (
+                        <div className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-slate-950/60 backdrop-blur-[2px] text-white flex items-center gap-1 text-[10px] tabular-nums">
+                          {msg.editedAt && <span>edited</span>}
+                          <span>{formatMessageTime(msg.createdAt)}</span>
+                          {isMine &&
+                            !msg.deletedAt &&
+                            (isReadByOther ? <CheckCheck className="w-3 h-3" /> : <Check className="w-3 h-3" />)}
+                        </div>
+                      ) : (
+                        <div
+                          className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] tabular-nums ${
+                            hasPhotos ? 'px-2.5 pb-1' : ''
+                          } ${isMine ? 'text-sky-100/85' : 'text-slate-400'}`}
+                        >
+                          {msg.editedAt && <span>edited</span>}
+                          <span>{formatMessageTime(msg.createdAt)}</span>
+                          {isMine &&
+                            !msg.deletedAt &&
+                            (isReadByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                        </div>
+                      )}
                     </div>
 
                     {/* Reactions */}
@@ -1221,85 +1278,44 @@ export function PrivateChatPage() {
         </div>
 
         {/* Staged image preview / upload progress */}
-        {(stagedImage || uploadPct !== null || uploadErr) && (
-          <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-3 min-w-0">
-              {stagedImage && (
-                <img
-                  src={stagedImage.previewUrl}
-                  alt="Selected attachment"
-                  className="w-12 h-12 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                />
-              )}
-              <div className="min-w-0">
-                {uploadPct !== null ? (
-                  <div className="flex items-center gap-2 text-sky-600 font-medium">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span>Uploading photo ({uploadPct}%)...</span>
-                  </div>
-                ) : uploadErr ? (
-                  <p className="text-red-600 truncate">{uploadErr}</p>
-                ) : (
-                  <>
-                    <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                      {stagedImage?.file.name}
-                    </p>
-                    <p className="text-slate-500 dark:text-slate-400">
-                      Add a caption or tap Send
-                    </p>
-                  </>
-                )}
-              </div>
-            </div>
-            {uploadPct === null && (
-              <button
-                type="button"
-                onClick={clearStagedImage}
-                aria-label="Remove attached photo"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        )}
+        <StagedPhotosBar
+          photos={stagedPhotos}
+          uploadProgress={uploadProgress}
+          errorText={uploadErr}
+          onAddFiles={(files) => stageImageFiles(files)}
+          onRemovePhoto={removeStagedPhoto}
+          onClearAll={clearStagedPhotos}
+        />
 
         {/* Reply / Edit Preview Bar */}
         {(replyTo || editingMsg) && (
-          <div className="px-4 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-            <div className="min-w-0">
-              <p className="font-semibold text-sky-600">
-                {editingMsg ? 'Editing message' : `Replying to ${replyTo?.senderId === uid ? 'yourself' : other?.displayName}`}
-              </p>
-              <p className="text-slate-500 truncate">{editingMsg ? editingMsg.text : replyTo?.text || 'Photo'}</p>
-            </div>
-            <button
-              type="button"
-              aria-label="Cancel reply or edit"
-              onClick={() => {
-                setReplyTo(null);
-                setEditingMsg(null);
-                if (editingMsg) setText('');
-              }}
-              className="text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <IosReplyEditBanner
+            title={
+              editingMsg
+                ? 'Edit Message'
+                : `Reply to ${replyTo?.senderId === uid ? 'yourself' : other?.displayName || 'User'}`
+            }
+            preview={editingMsg ? editingMsg.text : getPhotoSummaryText(replyTo || {}, 'Photo')}
+            onCancel={() => {
+              setReplyTo(null);
+              setEditingMsg(null);
+              if (editingMsg) setText('');
+            }}
+          />
         )}
 
         {/* Composer */}
         {isNonRepliable ? (
-          <div className="shrink-0 px-4 py-3.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+          <div className="shrink-0 px-4 py-3.5 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <ShieldCheck className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF] shrink-0" />
             <span>CB Notifications is an official non-repliable bot. Replies are disabled.</span>
           </div>
         ) : isBlocked ? (
-          <div className="p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
+          <div className="p-4 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] text-center text-sm text-slate-500">
             {blockedByMe ? (
               <div className="flex items-center justify-center gap-3">
                 <span>You blocked this user.</span>
-                <button onClick={() => void toggleBlock()} className="text-sky-600 font-medium hover:underline">
+                <button onClick={() => void toggleBlock()} className="text-[#007AFF] dark:text-[#0A84FF] font-medium hover:underline">
                   Unblock
                 </button>
               </div>
@@ -1308,51 +1324,23 @@ export function PrivateChatPage() {
             )}
           </div>
         ) : (
-          <form
+          <IosMessageComposer
+            inputRef={composerInputRef}
+            value={text}
+            onChange={handleTypingChange}
             onSubmit={handleSend}
-            className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-2"
-          >
-            <label
-              title="Send Image"
-              className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-            >
-              <ImageIcon className="w-5 h-5" />
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) stageImageFile(f);
-                }}
-              />
-            </label>
-
-            <textarea
-              ref={composerInputRef}
-              rows={1}
-              value={text}
-              onChange={(e) => handleTypingChange(e.target.value)}
-              placeholder={
-                editingMsg
-                  ? 'Edit your message...'
-                  : stagedImage
-                    ? 'Add a caption (optional)...'
-                    : 'Write a message...'
-              }
-              className="flex-1 min-h-[42px] max-h-36 resize-none px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 overflow-y-auto leading-snug"
-            />
-
-            <button
-              type="submit"
-              disabled={(!text.trim() && !stagedImage) || sending}
-              aria-label="Send message"
-              className="min-w-[42px] min-h-[42px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center transition-colors disabled:opacity-40"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+            onAttachFiles={(files) => stageImageFiles(files)}
+            placeholder={
+              editingMsg
+                ? 'Edit message'
+                : stagedPhotos.length > 0
+                  ? 'Add a caption...'
+                  : 'Message'
+            }
+            disabled={sending}
+            canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
+            isEditing={Boolean(editingMsg)}
+          />
         )}
       </div>
 
@@ -1371,7 +1359,31 @@ export function PrivateChatPage() {
               </button>
             </div>
             <div className="py-6 text-center space-y-3 border-b border-slate-100 dark:border-slate-800">
-              <Avatar src={other.photoURL} name={other.displayName} size="xl" isOnline={other.isOnline} className="mx-auto" />
+              {other.storyCount && other.storyCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void openUserStory(other.uid)}
+                  aria-label={`View ${other.displayName}'s story`}
+                  className="inline-flex rounded-full mx-auto focus:outline-none hover:scale-[1.02] transition-transform"
+                >
+                  <Avatar
+                    src={other.photoURL}
+                    name={other.displayName}
+                    size="xl"
+                    isOnline={other.isOnline}
+                    storyCount={other.storyCount}
+                    hasUnviewedStories={other.hasUnviewedStories}
+                  />
+                </button>
+              ) : (
+                <Avatar
+                  src={other.photoURL}
+                  name={other.displayName}
+                  size="xl"
+                  isOnline={other.isOnline}
+                  className="mx-auto"
+                />
+              )}
               <div>
                 <EntityName
                   name={other.displayName}
@@ -1488,42 +1500,112 @@ export function PrivateChatPage() {
                   )}
                 </div>
               )}
+              <div className="grid grid-cols-4 gap-2 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInfoOpen(false);
+                    setSearchOpen(true);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-[#007AFF] dark:text-[#0A84FF] transition-colors"
+                >
+                  <Search className="w-4 h-4" />
+                  <span className="text-[11px] font-medium">Search</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleChatPref({ muted: !isMuted })}
+                  className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-[#007AFF] dark:text-[#0A84FF] transition-colors"
+                >
+                  {isMuted ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  <span className="text-[11px] font-medium">{isMuted ? 'Unmute' : 'Mute'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleChatPref({ pinned: !isPinned })}
+                  className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-[#007AFF] dark:text-[#0A84FF] transition-colors"
+                >
+                  <Pin className="w-4 h-4" />
+                  <span className="text-[11px] font-medium">{isPinned ? 'Unpin' : 'Pin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleChatPref({ archived: !isArchived })}
+                  className="flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-[#007AFF] dark:text-[#0A84FF] transition-colors"
+                >
+                  <Archive className="w-4 h-4" />
+                  <span className="text-[11px] font-medium">{isArchived ? 'Unarchive' : 'Archive'}</span>
+                </button>
+              </div>
               <Link
                 to={`/u/${other.username}`}
+                onClick={() => setInfoOpen(false)}
                 className="block w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-center font-medium"
               >
                 View Full Profile
               </Link>
               <button
-                onClick={() => void toggleChatPref({ muted: !isMuted })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between"
+                type="button"
+                onClick={() => {
+                  setInfoOpen(false);
+                  setConfirmState({
+                    open: true,
+                    title: 'Clear Chat History',
+                    message: 'Remove all messages from your view of this conversation?',
+                    onConfirm: async () => {
+                      await apiFetch(`/api/chats/${chatId}/clear`, { method: 'POST' });
+                      setMessages([]);
+                      setConfirmState(null);
+                    },
+                  });
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 font-medium"
               >
-                <span>Notifications</span>
-                <span className="text-xs text-slate-500">{isMuted ? 'Muted' : 'Enabled'}</span>
+                <Trash2 className="w-4 h-4 text-slate-500" />
+                <span>Clear History</span>
               </button>
               <button
                 onClick={() => {
                   setInfoOpen(false);
                   setDeleteChatModal({ open: true, deleteForBoth: false, deleting: false });
                 }}
-                className="w-full px-3.5 py-2.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-left font-medium"
+                className="w-full px-3.5 py-2.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2.5 font-medium"
               >
-                Delete Chat
+                <Trash2 className="w-4 h-4" />
+                <span>Delete Chat</span>
               </button>
               {!isNonRepliable && (
-                <button
-                  onClick={() => void toggleBlock()}
-                  className="w-full px-3.5 py-2.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-left font-medium"
-                >
-                  {blockedByMe ? 'Unblock User' : 'Block User'}
-                </button>
+                <>
+                  <button
+                    onClick={() => void toggleBlock()}
+                    className="w-full px-3.5 py-2.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2.5 font-medium"
+                  >
+                    <Ban className="w-4 h-4" />
+                    <span>{blockedByMe ? 'Unblock User' : 'Block User'}</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setInfoOpen(false);
+                      setReportOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2.5 font-medium"
+                  >
+                    <Flag className="w-4 h-4" />
+                    <span>Report User</span>
+                  </button>
+                </>
               )}
             </div>
           </aside>
         </>
       )}
 
-      <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      <ImageLightbox
+        src={lightboxState?.images[0] || null}
+        images={lightboxState?.images}
+        initialIndex={lightboxState?.index}
+        onClose={() => setLightboxState(null)}
+      />
       <ForwardModal
         open={Boolean(forwardMsg)}
         payload={
@@ -1532,6 +1614,7 @@ export function PrivateChatPage() {
                 type: forwardMsg.type,
                 text: forwardMsg.text,
                 imageURL: forwardMsg.imageURL,
+                imageURLs: getMessagePhotoList(forwardMsg),
                 senderName: forwardMsg.senderId === uid ? user?.displayName || 'Me' : other?.displayName || 'User',
               }
             : null
@@ -1676,6 +1759,48 @@ export function PrivateChatPage() {
           </div>
         </div>
       )}
+      <StoryViewerModal
+        groups={storyViewerGroup ? [storyViewerGroup] : []}
+        startGroupIndex={storyViewerGroup ? 0 : null}
+        startStoryId={storyTargetId}
+        onClose={() => {
+          setStoryViewerGroup(null);
+          setStoryTargetId(null);
+        }}
+        onStoriesChanged={() => {
+          if (storyViewerGroup) {
+            void apiFetch<{ stories: StoryItem[]; author?: UserPublic }>(
+              `/api/users/${storyViewerGroup.authorId}/stories`
+            )
+              .then((res) => {
+                if (!res.stories || res.stories.length === 0) {
+                  setStoryViewerGroup(null);
+                  setStoryTargetId(null);
+                } else {
+                  setStoryViewerGroup((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          author: res.author || prev.author,
+                          stories: res.stories,
+                          hasUnviewed: res.stories.some((s) => !s.viewedByMe),
+                        }
+                      : null
+                  );
+                }
+              })
+              .catch(() => {});
+          }
+          void loadChat(searchOpen ? searchQuery : '');
+        }}
+        onAddStory={() => setStoryComposerOpen(true)}
+      />
+
+      <StoryComposerModal
+        open={storyComposerOpen}
+        onClose={() => setStoryComposerOpen(false)}
+        onCreated={() => void loadChat(searchOpen ? searchQuery : '')}
+      />
     </div>
   );
 }

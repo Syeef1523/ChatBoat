@@ -1,36 +1,44 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
-  ArrowLeft,
   Check,
+  ChevronLeft,
   Copy,
   Edit3,
   Flag,
-  Image as ImageIcon,
   Info,
   Link2,
-  Loader2,
   LogOut,
-  MoreVertical,
   Pin,
   Reply,
   Search,
-  Send,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { ApiError, apiFetch, formatMessageTime, uploadImageWithProgress } from '../lib/api';
+import { ApiError, apiFetch, formatMessageTime, getMessageGapClass } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useLongPressSelection } from '../lib/useLongPress';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Group, GroupMessage } from '../types/chatboat';
-import { Avatar, ResolvedImage } from '../components/Avatar';
+import { Avatar } from '../components/Avatar';
 import { EntityName } from '../components/EntityBadges';
 import { MentionText } from '../components/MentionText';
 import { ConfirmDialog, ImageLightbox, ReportModal } from '../components/Modals';
+import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
+import {
+  MessagePhotoGrid,
+  StagedPhotosBar,
+  getMessagePhotoList,
+  getPhotoSummaryText,
+  revokePhotoList,
+  stageMultiPhotoFiles,
+  uploadMultipleImagesWithProgress,
+  type MultiUploadProgress,
+  type StagedPhoto,
+} from '../components/MultiPhotoUI';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '🔥'];
 
@@ -54,9 +62,10 @@ export function GroupChatPage() {
   const [typingLabel, setTypingLabel] = useState<string | null>(null);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-  const [stagedImage, setStagedImage] = useState<{ file: File; previewUrl: string } | null>(null);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [stagedPhotos, setStagedPhotos] = useState<StagedPhoto[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<MultiUploadProgress | null>(null);
+  const [uploadErr, setUploadErr] = useState('');
+  const [lightboxState, setLightboxState] = useState<{ images: string[]; index: number } | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -67,6 +76,8 @@ export function GroupChatPage() {
   const feedRef = useRef<HTMLDivElement>(null);
   const wasNearBottomRef = useRef(true);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const stagedPhotosRef = useRef<StagedPhoto[]>([]);
+  stagedPhotosRef.current = stagedPhotos;
 
   useEffect(() => {
     const el = composerInputRef.current;
@@ -77,27 +88,41 @@ export function GroupChatPage() {
 
   useEffect(() => {
     return () => {
-      if (stagedImage?.previewUrl) URL.revokeObjectURL(stagedImage.previewUrl);
+      revokePhotoList(stagedPhotosRef.current);
     };
-  }, [stagedImage]);
-
-  const clearStagedImage = useCallback(() => {
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return null;
-    });
-    setUploadPct(null);
   }, []);
 
-  const stageImageFile = (file: File) => {
-    const previewUrl = URL.createObjectURL(file);
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return { file, previewUrl };
+  const clearStagedPhotos = useCallback(() => {
+    setStagedPhotos((prev) => {
+      revokePhotoList(prev);
+      return [];
     });
-    setEditingMsg(null);
-    setTimeout(() => composerInputRef.current?.focus(), 0);
-  };
+    setUploadErr('');
+    setUploadProgress(null);
+  }, []);
+
+  const removeStagedPhoto = useCallback((id: string) => {
+    setStagedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+    setUploadErr('');
+  }, []);
+
+  const stageImageFiles = useCallback(
+    (files: FileList | File[]) => {
+      setStagedPhotos((prev) =>
+        stageMultiPhotoFiles(files, prev, (msg) => {
+          setUploadErr(msg);
+          showToast(msg, 'error');
+        })
+      );
+      setEditingMsg(null);
+      setTimeout(() => composerInputRef.current?.focus(), 0);
+    },
+    [showToast]
+  );
 
   const loadGroupMessages = useCallback(
     async (q = '') => {
@@ -265,9 +290,9 @@ export function GroupChatPage() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!groupId || sending) return;
-    if (!text.trim() && !stagedImage) return;
+    if (!text.trim() && stagedPhotos.length === 0) return;
 
-    if (editingMsg && !stagedImage) {
+    if (editingMsg && stagedPhotos.length === 0) {
       setSending(true);
       try {
         const res = await apiFetch<{ message: GroupMessage }>(
@@ -292,6 +317,7 @@ export function GroupChatPage() {
       type: 'text' | 'image';
       text: string;
       imageURL?: string;
+      imageURLs?: string[];
       replyToId: string | null;
     }): Promise<{ message: GroupMessage }> => {
       try {
@@ -313,13 +339,15 @@ export function GroupChatPage() {
       }
     };
 
-    if (stagedImage) {
-      setUploadPct(0);
+    if (stagedPhotos.length > 0) {
+      setUploadErr('');
+      setUploadProgress({ current: 1, total: stagedPhotos.length, percent: 0 });
       try {
-        const up = await uploadImageWithProgress(stagedImage.file, 'group_chat', (p) => setUploadPct(p));
+        const uploadedUrls = await uploadMultipleImagesWithProgress(stagedPhotos, 'group_chat', setUploadProgress);
         const res = await postGroupMessage({
           type: 'image',
-          imageURL: up.url,
+          imageURL: uploadedUrls[0],
+          imageURLs: uploadedUrls,
           text: text.trim(),
           replyToId: replyTo?.messageId || null,
         });
@@ -328,12 +356,14 @@ export function GroupChatPage() {
         );
         setText('');
         setReplyTo(null);
-        clearStagedImage();
+        clearStagedPhotos();
         outletCtx?.refreshSidebar?.();
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Image upload failed', 'error');
+        const msg = err instanceof Error ? err.message : 'Image upload failed';
+        setUploadErr(msg);
+        showToast(msg, 'error');
       } finally {
-        setUploadPct(null);
+        setUploadProgress(null);
         setSending(false);
       }
       return;
@@ -433,17 +463,17 @@ export function GroupChatPage() {
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-950">
       {isSelectionMode ? (
-        <header className="shrink-0 h-16 px-4 bg-sky-50 dark:bg-sky-950/50 border-b border-sky-200 dark:border-sky-900 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+        <header className="shrink-0 h-14 px-3 sm:px-4 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-2 z-20">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setSelectedMsgIds([])}
               aria-label="Cancel selection"
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-sky-100 dark:hover:bg-sky-900/50"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
-            <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+            <span className="text-[15px] font-semibold text-slate-900 dark:text-white tabular-nums">
               {selectedMessages.length} selected
             </span>
           </div>
@@ -459,9 +489,9 @@ export function GroupChatPage() {
                   setSelectedMsgIds([]);
                   setTimeout(() => composerInputRef.current?.focus(), 0);
                 }}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
               >
-                <Edit3 className="w-3.5 h-3.5 text-sky-600" />
+                <Edit3 className="w-3.5 h-3.5" />
                 <span>Edit</span>
               </button>
             )}
@@ -478,9 +508,9 @@ export function GroupChatPage() {
                   });
                   setSelectedMsgIds([]);
                 }}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
               >
-                <Copy className="w-3.5 h-3.5 text-sky-600" />
+                <Copy className="w-3.5 h-3.5" />
                 <span>Copy</span>
               </button>
             )}
@@ -489,7 +519,7 @@ export function GroupChatPage() {
                 type="button"
                 disabled={deletingSelected}
                 onClick={() => void handleDeleteSelected()}
-                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{deletingSelected ? 'Deleting...' : 'Delete'}</span>
@@ -498,68 +528,99 @@ export function GroupChatPage() {
           </div>
         </header>
       ) : (
-      <header className="shrink-0 h-16 px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="shrink-0 h-14 px-2.5 sm:px-4 bg-[#F7F7F8]/90 dark:bg-slate-900/85 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] grid grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 z-20">
+        <div className="flex items-center justify-start">
           <Link
             to="/app"
-            className="lg:hidden min-w-[40px] min-h-[40px] -ml-2 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+            aria-label="Back to chats"
+            className="lg:hidden w-10 h-10 -ml-1 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ChevronLeft className="w-6 h-6 stroke-[2.3]" />
           </Link>
           {group && (
-            <Link to={`/groups/${group.groupId}/info`} className="flex items-center gap-3 min-w-0">
-              <Avatar src={group.photoURL} name={group.name} size="sm" />
-              <div className="min-w-0">
-                <EntityName
-                  name={group.name}
-                  isOfficial={group.isOfficial}
-                  isVerified={group.isVerified}
-                  badgeSize={15}
-                  nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
-                />
-                <p className="text-xs text-slate-500 truncate">
-                  {typingLabel || `${group.membersCount} members · ${group.isPrivate ? 'Private' : 'Public'}`}
-                </p>
-              </div>
+            <Link
+              to={`/groups/${group.groupId}/info`}
+              title="Group info"
+              aria-label="Group info"
+              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+            >
+              <Info className="w-[18px] h-[18px]" />
             </Link>
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 relative">
-          <button
-            onClick={() => setSearchOpen((v) => !v)}
-            title="Search group"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-          <Link
-            to={`/groups/${groupId}/info`}
-            title="Group info"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Info className="w-4 h-4" />
-          </Link>
-          <button
-            onClick={() => setHeaderMenuOpen((v) => !v)}
-            title="More options"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <MoreVertical className="w-4 h-4" />
-          </button>
+        <div className="min-w-0 max-w-[64vw] sm:max-w-md flex justify-center">
+          {group ? (
+            <Link
+              to={`/groups/${group.groupId}/info`}
+              className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+            >
+              <EntityName
+                name={group.name}
+                isOfficial={group.isOfficial}
+                isVerified={group.isVerified}
+                badgeSize={14}
+                className="justify-center"
+                nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
+              />
+              <p
+                className={`text-[11px] leading-tight truncate max-w-full ${
+                  typingLabel
+                    ? 'font-medium text-[#007AFF] dark:text-[#0A84FF]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {typingLabel || `${group.membersCount} members`}
+              </p>
+            </Link>
+          ) : (
+            <div className="flex flex-col items-center gap-1">
+              <div className="h-3.5 w-28 rounded-full bg-slate-200 dark:bg-slate-800 animate-pulse" />
+              <div className="h-2.5 w-20 rounded-full bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end relative">
+          {group && (
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((v) => !v)}
+              title="Group options"
+              aria-label="Group options"
+              className="rounded-full hover:opacity-90 active:scale-95 transition-all shrink-0"
+            >
+              <Avatar src={group.photoURL} name={group.name} size="sm" />
+            </button>
+          )}
 
           {headerMenuOpen && group && (
-            <div className="absolute right-0 top-12 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1.5 z-30 text-sm">
-              <button
-                onClick={() => {
-                  setHeaderMenuOpen(false);
-                  navigate(`/groups/${group.groupId}/info`);
-                }}
-                className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-              >
-                <Info className="w-4 h-4" />
-                <span>Group Info</span>
-              </button>
+            <>
+              <div
+                onClick={() => setHeaderMenuOpen(false)}
+                className="fixed inset-0 z-20"
+              />
+              <div className="absolute right-0 top-11 w-52 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.1] shadow-xl py-1.5 z-30 text-sm">
+                <button
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    setSearchOpen(true);
+                  }}
+                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Search className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF]" />
+                  <span>Search Messages</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    navigate(`/groups/${group.groupId}/info`);
+                  }}
+                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Info className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF]" />
+                  <span>Group Info</span>
+                </button>
               {((group.isPrivate && Boolean(group.inviteCode) && (isAdmin || group.allowMemberInvites)) ||
                 (!group.isPrivate && Boolean(group.username))) && (
                 <button
@@ -644,31 +705,35 @@ export function GroupChatPage() {
                   <span>Report Group</span>
                 </button>
               )}
-            </div>
+              </div>
+            </>
           )}
         </div>
       </header>
       )}
 
       {searchOpen && (
-        <div className="px-4 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
-          <Search className="w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            autoFocus
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search group messages..."
-            className="flex-1 bg-transparent text-sm focus:outline-none"
-          />
+        <div className="px-3.5 py-2 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] flex items-center gap-2">
+          <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.08]">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              type="text"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search group messages..."
+              className="flex-1 bg-transparent text-sm focus:outline-none"
+            />
+          </div>
           <button
             onClick={() => {
               setSearchOpen(false);
               setSearchQuery('');
               void loadGroupMessages('');
             }}
+            className="text-xs font-medium text-[#007AFF] dark:text-[#0A84FF] px-2 py-1 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
           >
-            <X className="w-4 h-4 text-slate-400" />
+            Cancel
           </button>
         </div>
       )}
@@ -678,7 +743,7 @@ export function GroupChatPage() {
           <div className="flex items-center gap-2 min-w-0">
             <Pin className="w-3.5 h-3.5 text-sky-600 shrink-0" />
             <span className="truncate">
-              <strong>Pinned:</strong> {pinnedMsg.text || 'Photo'}
+              <strong>Pinned:</strong> {getPhotoSummaryText(pinnedMsg, 'Photo')}
             </span>
           </div>
           {isAdmin && (
@@ -727,10 +792,10 @@ export function GroupChatPage() {
           const el = e.currentTarget;
           wasNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 140;
         }}
-        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-4 space-y-3"
+        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-4"
       >
         {hasMore && (
-          <div className="text-center">
+          <div className="text-center pb-3">
             <button
               onClick={async () => {
                 const res = await apiFetch<{ messages: GroupMessage[]; hasMore: boolean }>(
@@ -753,21 +818,30 @@ export function GroupChatPage() {
             ))}
           </div>
         ) : (
-          messages.map((m) => {
+          messages.map((m, idx) => {
+            const prevMsg = idx > 0 ? messages[idx - 1] : null;
+            const gapClass = getMessageGapClass(
+              prevMsg?.createdAt,
+              m.createdAt,
+              Boolean(prevMsg && prevMsg.type !== 'system' && m.type !== 'system' && prevMsg.senderId === m.senderId)
+            );
             if (m.type === 'system') {
               return (
-                <div key={m.messageId} className="text-center text-xs text-slate-500 py-1">
+                <div key={m.messageId} className={`text-center text-xs text-slate-500 py-1 ${gapClass}`}>
                   {m.text}
                 </div>
               );
             }
             const isMine = m.senderId === user?.uid;
             const isSelected = selectedMsgIds.includes(m.messageId);
+            const photoList = m.type === 'image' && !m.deletedAt ? getMessagePhotoList(m) : [];
+            const hasPhotos = photoList.length > 0;
+            const isPurePhotoBubble = hasPhotos && !m.text;
             return (
               <div
                 key={m.messageId}
                 {...getItemProps(m.messageId, !m.deletedAt)}
-                className={`group flex items-end gap-2.5 select-none transition-colors ${
+                className={`group flex items-end gap-2.5 select-none transition-colors ${gapClass} ${
                   isMine ? 'justify-end' : 'justify-start'
                 } ${isSelected ? 'bg-sky-500/10 dark:bg-sky-400/10 rounded-2xl px-2 py-1' : ''}`}
               >
@@ -784,7 +858,13 @@ export function GroupChatPage() {
                 )}
                 {!isMine && (
                   <Link to={`/u/${m.sender?.username || m.senderId}`} className="shrink-0 mt-1 self-start">
-                    <Avatar src={m.sender?.photoURL} name={m.sender?.displayName || 'User'} size="xs" />
+                    <Avatar
+                      src={m.sender?.photoURL}
+                      name={m.sender?.displayName || 'User'}
+                      size="xs"
+                      storyCount={m.sender?.storyCount}
+                      hasUnviewedStories={m.sender?.hasUnviewedStories}
+                    />
                   </Link>
                 )}
                 <div className={`relative max-w-[80%] sm:max-w-[65%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
@@ -796,7 +876,13 @@ export function GroupChatPage() {
                       if (target?.closest('a, button, img[data-lightbox="true"]')) return;
                       setActiveMenu((prev) => (prev === m.messageId ? null : m.messageId));
                     }}
-                    className={`w-fit max-w-full rounded-2xl px-3.5 py-2.5 text-sm ${
+                    className={`relative w-fit max-w-full rounded-2xl text-sm ${
+                      hasPhotos
+                        ? isPurePhotoBubble && isMine && !m.replyTo
+                          ? 'p-0.5'
+                          : 'p-1'
+                        : 'px-3.5 py-2.5'
+                    } ${
                       !m.deletedAt && !isSelectionMode ? 'cursor-pointer ' : ''
                     }${
                       isSelected ? 'ring-2 ring-sky-500 ' : ''
@@ -811,7 +897,9 @@ export function GroupChatPage() {
                     {!isMine && !m.deletedAt && (
                       <Link
                         to={`/u/${m.sender?.username || m.senderId}`}
-                        className="block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-1 hover:underline"
+                        className={`block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-1 hover:underline ${
+                          hasPhotos ? 'px-2 pt-1' : ''
+                        }`}
                       >
                         {m.sender?.displayName || 'Member'}
                       </Link>
@@ -819,7 +907,7 @@ export function GroupChatPage() {
 
                     {m.replyTo && !m.deletedAt && (
                       <div
-                        className={`mb-2 px-2.5 py-1.5 rounded-xl text-xs ${
+                        className={`mb-1.5 px-2.5 py-1.5 rounded-xl text-xs ${
                           isMine ? 'bg-sky-700/60 text-sky-50' : 'bg-slate-100 dark:bg-slate-800'
                         }`}
                       >
@@ -828,22 +916,22 @@ export function GroupChatPage() {
                       </div>
                     )}
 
-                    {m.type === 'image' && m.imageURL && !m.deletedAt && (
-                      <ResolvedImage
-                        src={m.imageURL}
+                    {hasPhotos && (
+                      <MessagePhotoGrid
+                        images={photoList}
                         alt={m.text || 'Group photo'}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        data-lightbox="true"
-                        onClick={() => {
+                        onOpenPhoto={(images, index) => {
                           setActiveMenu(null);
-                          setLightboxSrc(m.imageURL);
+                          setLightboxState({ images, index });
                         }}
-                        className="rounded-xl max-h-72 object-cover cursor-pointer mb-1.5"
                       />
                     )}
                     {m.text && (
-                      <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                      <p
+                        className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                          hasPhotos ? 'px-2.5 pt-1.5' : ''
+                        }`}
+                      >
                         {m.deletedAt ? (
                           m.text
                         ) : (
@@ -858,14 +946,21 @@ export function GroupChatPage() {
                         )}
                       </p>
                     )}
-                    <p
-                      className={`mt-1 text-[10px] text-right tabular-nums ${
-                        isMine ? 'text-sky-100/80' : 'text-slate-400'
-                      }`}
-                    >
-                      {m.editedAt ? 'edited · ' : ''}
-                      {formatMessageTime(m.createdAt)}
-                    </p>
+                    {isPurePhotoBubble ? (
+                      <p className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-slate-950/60 backdrop-blur-[2px] text-white text-[10px] tabular-nums">
+                        {m.editedAt ? 'edited · ' : ''}
+                        {formatMessageTime(m.createdAt)}
+                      </p>
+                    ) : (
+                      <p
+                        className={`mt-1 text-[10px] text-right tabular-nums ${
+                          hasPhotos ? 'px-2.5 pb-1' : ''
+                        } ${isMine ? 'text-sky-100/80' : 'text-slate-400'}`}
+                      >
+                        {m.editedAt ? 'edited · ' : ''}
+                        {formatMessageTime(m.createdAt)}
+                      </p>
+                    )}
                   </div>
 
                   {Object.keys(m.reactions).length > 0 && (
@@ -998,109 +1093,58 @@ export function GroupChatPage() {
         )}
       </div>
 
-      {(stagedImage || uploadPct !== null) && (
-        <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3 min-w-0">
-            {stagedImage && (
-              <img
-                src={stagedImage.previewUrl}
-                alt="Selected attachment"
-                className="w-12 h-12 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-              />
-            )}
-            <div className="min-w-0">
-              {uploadPct !== null ? (
-                <div className="flex items-center gap-2 text-sky-600 font-medium">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>Uploading image ({uploadPct}%)...</span>
-                </div>
-              ) : (
-                <>
-                  <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                    {stagedImage?.file.name}
-                  </p>
-                  <p className="text-slate-500 dark:text-slate-400">Add a caption or tap Send</p>
-                </>
-              )}
-            </div>
-          </div>
-          {uploadPct === null && (
-            <button
-              type="button"
-              onClick={clearStagedImage}
-              aria-label="Remove attached image"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      )}
+      <StagedPhotosBar
+        photos={stagedPhotos}
+        uploadProgress={uploadProgress}
+        errorText={uploadErr}
+        onAddFiles={(files) => stageImageFiles(files)}
+        onRemovePhoto={removeStagedPhoto}
+        onClearAll={clearStagedPhotos}
+      />
 
       {(replyTo || editingMsg) && (
-        <div className="px-4 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-          <span className="truncate">
-            <strong>{editingMsg ? 'Editing:' : `Replying to ${replyTo?.sender?.displayName || 'Member'}:`}</strong>{' '}
-            {editingMsg ? editingMsg.text : replyTo?.text || 'Photo'}
-          </span>
-          <button
-            type="button"
-            aria-label="Cancel reply or edit"
-            onClick={() => {
-              setReplyTo(null);
-              setEditingMsg(null);
-              if (editingMsg) setText('');
-            }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <IosReplyEditBanner
+          title={
+            editingMsg
+              ? 'Edit Message'
+              : `Reply to ${replyTo?.sender?.displayName || 'Member'}`
+          }
+          preview={editingMsg ? editingMsg.text : getPhotoSummaryText(replyTo || {}, 'Photo')}
+          onCancel={() => {
+            setReplyTo(null);
+            setEditingMsg(null);
+            if (editingMsg) setText('');
+          }}
+        />
       )}
 
-      <form
+      <IosMessageComposer
+        inputRef={composerInputRef}
+        value={text}
+        onChange={(val) => {
+          setText(val);
+          if (groupId) sendTyping('group', groupId, val.length > 0);
+        }}
         onSubmit={handleSend}
-        className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-2"
-      >
-        <label className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-          <ImageIcon className="w-5 h-5" />
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (f) stageImageFile(f);
-            }}
-          />
-        </label>
-        <textarea
-          ref={composerInputRef}
-          rows={1}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (groupId) sendTyping('group', groupId, e.target.value.length > 0);
-          }}
-          placeholder={
-            editingMsg
-              ? 'Edit your message...'
-              : stagedImage
-                ? 'Add a caption (optional)...'
-                : 'Message group...'
-          }
-          className="flex-1 min-h-[42px] max-h-36 resize-none px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/40 overflow-y-auto leading-snug"
-        />
-        <button
-          type="submit"
-          disabled={(!text.trim() && !stagedImage) || sending}
-          className="min-w-[42px] min-h-[42px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center disabled:opacity-40"
-        >
-          <Send className="w-4 h-4" />
-        </button>
-      </form>
+        onAttachFiles={(files) => stageImageFiles(files)}
+        placeholder={
+          editingMsg
+            ? 'Edit message'
+            : stagedPhotos.length > 0
+              ? 'Add a caption...'
+              : 'Message'
+        }
+        disabled={sending}
+        canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
+        isEditing={Boolean(editingMsg)}
+      />
 
-      <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      <ImageLightbox
+        src={lightboxState?.images[0] || null}
+        images={lightboxState?.images}
+        initialIndex={lightboxState?.index}
+        onClose={() => setLightboxState(null)}
+      />
       {group && (
         <>
           <ReportModal

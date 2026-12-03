@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -70,7 +70,7 @@ export function AdminGroupsPage() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search groups by @username or name..."
+            placeholder="Search groups by @username, name, or ID..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
           />
         </div>
@@ -91,7 +91,7 @@ export function AdminGroupsPage() {
                 key={g.groupId}
                 className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3"
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <Link to={`/groups/${g.groupId}/info`} className="flex items-center gap-3 min-w-0">
                   <Avatar src={g.photoURL} name={g.name} size="sm" />
                   <div className="min-w-0 flex-1">
                     <EntityName
@@ -105,8 +105,9 @@ export function AdminGroupsPage() {
                       {g.username ? `@${g.username}` : 'Private · Invite-only'}
                     </p>
                   </div>
-                </div>
+                </Link>
                 <div className="text-xs text-slate-500 space-y-0.5 break-words">
+                  {g.userId && <p className="font-mono text-[11px] tabular-nums">ID: {g.userId}</p>}
                   <p>Owner: @{g.owner?.username || g.ownerId}</p>
                   <p>
                     {g.isPrivate ? 'Private' : 'Public'} · {g.membersCount} members · {g.isBanned ? 'BANNED' : 'Active'}
@@ -174,7 +175,7 @@ export function AdminGroupsPage() {
                 groups.map((g) => (
                   <tr key={g.groupId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
+                      <Link to={`/groups/${g.groupId}/info`} className="flex items-center gap-3">
                         <Avatar src={g.photoURL} name={g.name} size="sm" />
                         <div>
                           <EntityName
@@ -188,9 +189,10 @@ export function AdminGroupsPage() {
                             {g.username ? `@${g.username}` : 'Private · Invite-only'}
                           </p>
                         </div>
-                      </div>
+                      </Link>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-500">
+                      {g.userId && <p className="font-mono text-[11px] tabular-nums">ID: {g.userId}</p>}
                       <p>Owner: @{g.owner?.username || g.ownerId}</p>
                       <p>
                         {g.isPrivate ? 'Private' : 'Public'} · {g.membersCount} members ·{' '}

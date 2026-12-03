@@ -1,22 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
-  ArrowLeft,
   Bell,
   BellOff,
   Camera,
   Check,
+  ChevronLeft,
   Copy,
   Edit3,
   Eye,
   Flag,
-  Image as ImageIcon,
   Info,
   Loader2,
   LogOut,
-  MoreVertical,
   Pin,
-  Send,
   Share2,
   Shield,
   Trash2,
@@ -29,10 +26,22 @@ import { useLongPressSelection } from '../lib/useLongPress';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Channel, ChannelPost, UserPublic } from '../types/chatboat';
-import { Avatar, ResolvedImage } from '../components/Avatar';
+import { Avatar } from '../components/Avatar';
 import { EntityName } from '../components/EntityBadges';
 import { MentionText } from '../components/MentionText';
 import { ConfirmDialog, ImageLightbox, ReportModal } from '../components/Modals';
+import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
+import {
+  MessagePhotoGrid,
+  StagedPhotosBar,
+  getMessagePhotoList,
+  getPhotoSummaryText,
+  revokePhotoList,
+  stageMultiPhotoFiles,
+  uploadMultipleImagesWithProgress,
+  type MultiUploadProgress,
+  type StagedPhoto,
+} from '../components/MultiPhotoUI';
 
 function formatViewCount(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
@@ -60,8 +69,9 @@ export function ChannelPage() {
   const [postText, setPostText] = useState('');
   const [editingPost, setEditingPost] = useState<ChannelPost | null>(null);
   const [publishing, setPublishing] = useState(false);
-  const [stagedImage, setStagedImage] = useState<{ file: File; previewUrl: string } | null>(null);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [stagedPhotos, setStagedPhotos] = useState<StagedPhoto[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<MultiUploadProgress | null>(null);
+  const [uploadErr, setUploadErr] = useState('');
   const [newAdminUsername, setNewAdminUsername] = useState('');
 
   const [editMode, setEditMode] = useState(false);
@@ -71,9 +81,8 @@ export function ChannelPage() {
   const [editPhotoURL, setEditPhotoURL] = useState('');
   const [channelPhotoPct, setChannelPhotoPct] = useState<number | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
 
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ images: string[]; index: number } | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -83,6 +92,8 @@ export function ChannelPage() {
 
   const reportedViewsRef = useRef<Set<string>>(new Set());
   const postInputRef = useRef<HTMLTextAreaElement>(null);
+  const stagedPhotosRef = useRef<StagedPhoto[]>([]);
+  stagedPhotosRef.current = stagedPhotos;
 
   useEffect(() => {
     const el = postInputRef.current;
@@ -93,27 +104,41 @@ export function ChannelPage() {
 
   useEffect(() => {
     return () => {
-      if (stagedImage?.previewUrl) URL.revokeObjectURL(stagedImage.previewUrl);
+      revokePhotoList(stagedPhotosRef.current);
     };
-  }, [stagedImage]);
-
-  const clearStagedImage = useCallback(() => {
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return null;
-    });
-    setUploadPct(null);
   }, []);
 
-  const stageImageFile = (file: File) => {
-    const previewUrl = URL.createObjectURL(file);
-    setStagedImage((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return { file, previewUrl };
+  const clearStagedPhotos = useCallback(() => {
+    setStagedPhotos((prev) => {
+      revokePhotoList(prev);
+      return [];
     });
-    setEditingPost(null);
-    setTimeout(() => postInputRef.current?.focus(), 0);
-  };
+    setUploadErr('');
+    setUploadProgress(null);
+  }, []);
+
+  const removeStagedPhoto = useCallback((id: string) => {
+    setStagedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+    setUploadErr('');
+  }, []);
+
+  const stageImageFiles = useCallback(
+    (files: FileList | File[]) => {
+      setStagedPhotos((prev) =>
+        stageMultiPhotoFiles(files, prev, (msg) => {
+          setUploadErr(msg);
+          showToast(msg, 'error');
+        })
+      );
+      setEditingPost(null);
+      setTimeout(() => postInputRef.current?.focus(), 0);
+    },
+    [showToast]
+  );
   const feedRef = useRef<HTMLDivElement>(null);
   const wasNearBottomRef = useRef(true);
 
@@ -330,11 +355,11 @@ export function ChannelPage() {
   const publishPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!channel || publishing) return;
-    if (!postText.trim() && !stagedImage) return;
+    if (!postText.trim() && stagedPhotos.length === 0) return;
 
     setPublishing(true);
     try {
-      if (editingPost && !stagedImage) {
+      if (editingPost && stagedPhotos.length === 0) {
         const res = await apiFetch<{ post: ChannelPost }>(
           `/api/channels/${channel.channelId}/posts/${editingPost.postId}`,
           { method: 'PATCH', body: JSON.stringify({ text: postText.trim() }) }
@@ -343,16 +368,22 @@ export function ChannelPage() {
         setEditingPost(null);
         setPostText('');
         outletCtx?.refreshSidebar?.();
-      } else if (stagedImage) {
-        setUploadPct(0);
-        const up = await uploadImageWithProgress(stagedImage.file, 'channel_post', (p) => setUploadPct(p));
+      } else if (stagedPhotos.length > 0) {
+        setUploadErr('');
+        setUploadProgress({ current: 1, total: stagedPhotos.length, percent: 0 });
+        const uploadedUrls = await uploadMultipleImagesWithProgress(stagedPhotos, 'channel_post', setUploadProgress);
         const res = await apiFetch<{ post: ChannelPost }>(`/api/channels/${channel.channelId}/posts`, {
           method: 'POST',
-          body: JSON.stringify({ type: 'image', imageURL: up.url, text: postText.trim() }),
+          body: JSON.stringify({
+            type: 'image',
+            imageURL: uploadedUrls[0],
+            imageURLs: uploadedUrls,
+            text: postText.trim(),
+          }),
         });
         setPosts((prev) => (prev.some((p) => p.postId === res.post.postId) ? prev : [...prev, res.post]));
         setPostText('');
-        clearStagedImage();
+        clearStagedPhotos();
         outletCtx?.refreshSidebar?.();
       } else {
         const res = await apiFetch<{ post: ChannelPost }>(`/api/channels/${channel.channelId}/posts`, {
@@ -364,9 +395,11 @@ export function ChannelPage() {
         outletCtx?.refreshSidebar?.();
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to publish post', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed to publish post';
+      setUploadErr(msg);
+      showToast(msg, 'error');
     } finally {
-      setUploadPct(null);
+      setUploadProgress(null);
       setPublishing(false);
     }
   };
@@ -448,8 +481,8 @@ export function ChannelPage() {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
         <h2 className="text-lg font-bold">Channel not found</h2>
-        <button onClick={() => navigate('/search')} className="mt-4 px-4 py-2 rounded-xl bg-sky-600 text-white text-sm">
-          Explore Channels
+        <button onClick={() => navigate('/app?search=1')} className="mt-4 px-4 py-2 rounded-xl bg-sky-600 text-white text-sm">
+          Search Channels
         </button>
       </div>
     );
@@ -462,17 +495,17 @@ export function ChannelPage() {
       <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-50 dark:bg-slate-950">
         {/* Header (or Long-Press Selection Bar) */}
         {isSelectionMode ? (
-          <header className="shrink-0 h-16 px-4 bg-sky-50 dark:bg-sky-950/50 border-b border-sky-200 dark:border-sky-900 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+          <header className="shrink-0 h-14 px-3 sm:px-4 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-2 z-20">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedPostIds([])}
                 aria-label="Cancel selection"
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-sky-100 dark:hover:bg-sky-900/50"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
-              <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+              <span className="text-[15px] font-semibold text-slate-900 dark:text-white tabular-nums">
                 {selectedPosts.length} selected
               </span>
             </div>
@@ -487,9 +520,9 @@ export function ChannelPage() {
                     setSelectedPostIds([]);
                     setTimeout(() => postInputRef.current?.focus(), 0);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
                 >
-                  <Edit3 className="w-3.5 h-3.5 text-sky-600" />
+                  <Edit3 className="w-3.5 h-3.5" />
                   <span>Edit</span>
                 </button>
               )}
@@ -506,9 +539,9 @@ export function ChannelPage() {
                     });
                     setSelectedPostIds([]);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
                 >
-                  <Copy className="w-3.5 h-3.5 text-sky-600" />
+                  <Copy className="w-3.5 h-3.5" />
                   <span>Copy</span>
                 </button>
               )}
@@ -517,7 +550,7 @@ export function ChannelPage() {
                   type="button"
                   disabled={deletingPosts}
                   onClick={() => void handleDeleteSelectedPosts()}
-                  className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{deletingPosts ? 'Deleting...' : 'Delete'}</span>
@@ -526,149 +559,55 @@ export function ChannelPage() {
             </div>
           </header>
         ) : (
-        <header className="shrink-0 h-16 px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="shrink-0 h-14 px-2.5 sm:px-4 bg-[#F7F7F8]/90 dark:bg-slate-900/85 backdrop-blur-xl border-b border-black/[0.08] dark:border-white/[0.08] grid grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 z-20">
+          <div className="flex items-center justify-start">
             <Link
               to="/app"
-              className="lg:hidden min-w-[40px] min-h-[40px] -ml-2 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+              aria-label="Back to chats"
+              className="lg:hidden w-10 h-10 -ml-1 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ChevronLeft className="w-6 h-6 stroke-[2.3]" />
             </Link>
-            <button onClick={() => setInfoOpen((v) => !v)} className="flex items-center gap-3 min-w-0 text-left">
-              <Avatar src={channel.photoURL} name={channel.name} size="sm" />
-              <div className="min-w-0">
-                <EntityName
-                  name={channel.name}
-                  isOfficial={channel.isOfficial}
-                  isVerified={channel.isVerified}
-                  badgeSize={15}
-                  nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
-                />
-                <p className="text-xs text-slate-500 tabular-nums truncate">
-                  {channel.subscriberCount} subscribers · @{channel.username}
-                </p>
-              </div>
+            <button
+              type="button"
+              onClick={() => setInfoOpen((v) => !v)}
+              title="Channel info"
+              aria-label="Channel info"
+              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[#007AFF] dark:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+            >
+              <Info className="w-[18px] h-[18px]" />
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 relative">
-            {!isOwner && (
-              <button
-                onClick={() => {
-                  if (channel.isSubscribed) {
-                    setLeaveConfirm(true);
-                  } else {
-                    void toggleSubscribe();
-                  }
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  channel.isSubscribed
-                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                    : 'bg-sky-600 hover:bg-sky-700 text-white'
-                }`}
-              >
-                {channel.isSubscribed ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
-                <span>{channel.isSubscribed ? 'Subscribed' : 'Subscribe'}</span>
-              </button>
-            )}
+          <div className="min-w-0 max-w-[64vw] sm:max-w-md flex justify-center">
+            <Link
+              to={`/channels/${channel.channelId}/info`}
+              className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+            >
+              <EntityName
+                name={channel.name}
+                isOfficial={channel.isOfficial}
+                isVerified={channel.isVerified}
+                badgeSize={14}
+                className="justify-center"
+                nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
+              />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate max-w-full leading-tight">
+                {channel.subscriberCount} subscribers
+              </p>
+            </Link>
+          </div>
+
+          <div className="flex items-center justify-end">
             <button
               type="button"
-              onClick={() => {
-                void shareOrCopy({
-                  title: `${channel.name} (@${channel.username}) on ChatBoat`,
-                  text: `Follow ${channel.name} on ChatBoat`,
-                  url: shareUrl,
-                }).then((status) => {
-                  if (status === 'copied') {
-                    showToast('Channel link copied!', 'success');
-                  } else if (status === 'failed') {
-                    showToast(`Channel link: ${shareUrl}`, 'info');
-                  }
-                });
-              }}
-              title="Share channel"
-              className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <Share2 className="w-4 h-4" />
-            </button>
-            <button
               onClick={() => setInfoOpen((v) => !v)}
               title="Channel info"
-              className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Channel info"
+              className="rounded-full hover:opacity-90 active:scale-95 transition-all shrink-0"
             >
-              <Info className="w-4 h-4" />
+              <Avatar src={channel.photoURL} name={channel.name} size="sm" />
             </button>
-            <button
-              onClick={() => setMenuOpen((v) => !v)}
-              title="More options"
-              className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <MoreVertical className="w-4 h-4" />
-            </button>
-
-            {menuOpen && (
-              <div className="absolute right-0 top-12 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1.5 z-30 text-sm">
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setInfoOpen(true);
-                  }}
-                  className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                >
-                  <Info className="w-4 h-4" />
-                  <span>Channel Info</span>
-                </button>
-                {canPublish && (
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setInfoOpen(true);
-                      setEditMode(true);
-                    }}
-                    className="w-full px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                    <span>Edit Channel</span>
-                  </button>
-                )}
-                {!isOwner && channel.isSubscribed && (
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setLeaveConfirm(true);
-                    }}
-                    className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Leave Channel</span>
-                  </button>
-                )}
-                {isOwner && (
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setDeleteConfirm(true);
-                    }}
-                    className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Delete Channel</span>
-                  </button>
-                )}
-                {!isOwner && (
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setReportOpen(true);
-                    }}
-                    className="w-full px-4 py-2 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5"
-                  >
-                    <Flag className="w-4 h-4" />
-                    <span>Report Channel</span>
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </header>
         )}
@@ -678,7 +617,7 @@ export function ChannelPage() {
             <div className="flex items-center gap-2 min-w-0">
               <Pin className="w-3.5 h-3.5 text-sky-600 shrink-0" />
               <span className="truncate">
-                <strong>Pinned Post:</strong> {pinnedPost.text || 'Photo broadcast'}
+                <strong>Pinned Post:</strong> {getPhotoSummaryText(pinnedPost, 'Photo broadcast')}
               </span>
             </div>
             {canPublish && (
@@ -756,14 +695,12 @@ export function ChannelPage() {
                     </span>
                   </div>
 
-                  {post.type === 'image' && post.imageURL && (
-                    <ResolvedImage
-                      src={post.imageURL}
+                  {post.type === 'image' && getMessagePhotoList(post).length > 0 && (
+                    <MessagePhotoGrid
+                      images={getMessagePhotoList(post)}
                       alt={post.text || channel.name}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      onClick={() => setLightboxSrc(post.imageURL)}
-                      className="rounded-xl max-h-96 w-full object-cover cursor-pointer"
+                      singleClassName="rounded-xl max-h-96 w-full object-cover cursor-pointer"
+                      onOpenPhoto={(images, index) => setLightboxState({ images, index })}
                     />
                   )}
 
@@ -863,98 +800,69 @@ export function ChannelPage() {
 
         {/* Channel Publisher Bar (Owner & Admins ONLY) */}
         {canPublish ? (
-          <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
-            {(stagedImage || uploadPct !== null) && (
-              <div className="px-4 py-2.5 text-xs flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-3 min-w-0">
-                  {stagedImage && (
-                    <img
-                      src={stagedImage.previewUrl}
-                      alt="Selected attachment"
-                      className="w-12 h-12 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    {uploadPct !== null ? (
-                      <div className="flex items-center gap-2 text-sky-600 font-medium">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                        <span>Uploading image ({uploadPct}%)...</span>
-                      </div>
-                    ) : (
-                      <>
-                        <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                          {stagedImage?.file.name}
-                        </p>
-                        <p className="text-slate-500 dark:text-slate-400">Add a caption or tap Send</p>
-                      </>
-                    )}
-                  </div>
-                </div>
-                {uploadPct === null && (
-                  <button
-                    type="button"
-                    onClick={clearStagedImage}
-                    aria-label="Remove attached image"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            )}
+          <div className="shrink-0">
+            <StagedPhotosBar
+              photos={stagedPhotos}
+              uploadProgress={uploadProgress}
+              errorText={uploadErr}
+              onAddFiles={(files) => stageImageFiles(files)}
+              onRemovePhoto={removeStagedPhoto}
+              onClearAll={clearStagedPhotos}
+            />
             {editingPost && (
-              <div className="px-4 py-1.5 text-xs flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-                <span>Editing channel post</span>
-                <button
-                  onClick={() => {
-                    setEditingPost(null);
-                    setPostText('');
-                  }}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-            <form onSubmit={publishPost} className="p-3 flex items-end gap-2">
-              <label className="min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-                <ImageIcon className="w-5 h-5" />
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) stageImageFile(f);
-                  }}
-                />
-              </label>
-              <textarea
-                ref={postInputRef}
-                rows={1}
-                value={postText}
-                onChange={(e) => setPostText(e.target.value)}
-                placeholder={
-                  editingPost
-                    ? 'Edit post text...'
-                    : stagedImage
-                      ? 'Add a caption (optional)...'
-                      : 'Broadcast an update to subscribers...'
-                }
-                className="flex-1 min-h-[42px] max-h-36 resize-none px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/40 overflow-y-auto leading-snug"
+              <IosReplyEditBanner
+                title="Edit Post"
+                preview={editingPost.text || 'Photo broadcast'}
+                onCancel={() => {
+                  setEditingPost(null);
+                  setPostText('');
+                }}
               />
-              <button
-                type="submit"
-                disabled={(!postText.trim() && !stagedImage) || publishing}
-                className="min-w-[42px] min-h-[42px] px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center disabled:opacity-40"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
+            )}
+            <IosMessageComposer
+              inputRef={postInputRef}
+              value={postText}
+              onChange={setPostText}
+              onSubmit={publishPost}
+              onAttachFiles={(files) => stageImageFiles(files)}
+              placeholder={
+                editingPost
+                  ? 'Edit post'
+                  : stagedPhotos.length > 0
+                    ? 'Add a caption...'
+                    : 'Broadcast a post...'
+              }
+              disabled={publishing}
+              canSend={Boolean(postText.trim() || stagedPhotos.length > 0)}
+              isEditing={Boolean(editingPost)}
+            />
           </div>
         ) : (
-          <div className="shrink-0 px-4 py-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
-            Broadcast channel · Only owners and authorized administrators can publish posts.
+          <div className="shrink-0 px-4 py-2.5 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] flex items-center justify-center">
+            {!isOwner ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (channel.isSubscribed) {
+                    setLeaveConfirm(true);
+                  } else {
+                    void toggleSubscribe();
+                  }
+                }}
+                className={`px-6 py-2 rounded-full text-sm font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  channel.isSubscribed
+                    ? 'text-slate-600 dark:text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+                    : 'text-[#007AFF] dark:text-[#0A84FF] hover:bg-[#007AFF]/10'
+                }`}
+              >
+                {channel.isSubscribed ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                <span>{channel.isSubscribed ? 'Subscribed' : 'Subscribe'}</span>
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500 dark:text-slate-400 py-1">
+                Broadcast channel · Only owners and authorized administrators can publish posts.
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -1014,8 +922,41 @@ export function ChannelPage() {
                   nameClassName="text-base font-bold"
                 />
                 <p className="text-xs font-mono text-sky-600 mt-0.5">@{channel.username}</p>
+                {channel.userId && (
+                  <p className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">ID: {channel.userId}</p>
+                )}
               </div>
               {channel.description && <p className="text-xs text-slate-600 dark:text-slate-400">{channel.description}</p>}
+              <div className="flex gap-2">
+                <Link
+                  to={`/channels/${channel.channelId}/info`}
+                  onClick={() => setInfoOpen(false)}
+                  className="flex-1 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-sky-100 dark:hover:bg-sky-950/60"
+                >
+                  <Info className="w-3.5 h-3.5" />
+                  <span>Open Profile</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void shareOrCopy({
+                      title: `${channel.name} (@${channel.username}) on ChatBoat`,
+                      text: `Follow ${channel.name} on ChatBoat`,
+                      url: shareUrl,
+                    }).then((status) => {
+                      if (status === 'copied') {
+                        showToast('Channel link copied!', 'success');
+                      } else if (status === 'failed') {
+                        showToast(`Channel link: ${shareUrl}`, 'info');
+                      }
+                    });
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </button>
+              </div>
             </div>
 
             {canPublish && (
@@ -1117,11 +1058,22 @@ export function ChannelPage() {
                       <input
                         type="text"
                         required
+                        minLength={
+                          editUsername.trim().toLowerCase() !== channel.usernameLowercase
+                            ? user?.isOwner
+                              ? 4
+                              : 6
+                            : 4
+                        }
+                        maxLength={24}
                         value={editUsername}
-                        onChange={(e) => setEditUsername(e.target.value)}
+                        onChange={(e) => setEditUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
                         placeholder="username"
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"
                       />
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        {user?.isOwner ? 4 : 6}–24 chars (a-z, 0-9, _).
+                      </p>
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-500 mb-1">Description</label>
@@ -1216,7 +1168,12 @@ export function ChannelPage() {
         </>
       )}
 
-      <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      <ImageLightbox
+        src={lightboxState?.images[0] || null}
+        images={lightboxState?.images}
+        initialIndex={lightboxState?.index}
+        onClose={() => setLightboxState(null)}
+      />
       <ReportModal
         open={reportOpen}
         targetType="channel"

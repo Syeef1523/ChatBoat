@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Compass,
   MessageSquare,
   Moon,
   Pin,
@@ -18,17 +17,20 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { useToast } from '../contexts/ToastContext';
 import { apiFetch, formatRelativeTime } from '../lib/api';
-import type { Channel, Chat, Group } from '../types/chatboat';
+import { filterConversationsByCategory } from '../lib/categories';
+import type { Channel, Chat, Group, NotificationItem } from '../types/chatboat';
 import { ChatBoatLogo } from './ChatBoatLogo';
 import { Avatar } from './Avatar';
 import { EntityName } from './EntityBadges';
-
-type ListFilter = 'all' | 'unread' | 'groups' | 'channels' | 'archived';
+import { StoriesBar } from './StoriesUI';
+import { UnifiedSearchPanel } from './UnifiedSearchPanel';
 
 export function AppShell() {
   const { user, wsConnected, logout, subscribeWs } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
+  const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -36,8 +38,8 @@ export function AppShell() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [listLoading, setListLoading] = useState(true);
-  const [filter, setFilter] = useState<ListFilter>('all');
-  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [filter, setFilter] = useState<string>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
 
@@ -97,6 +99,7 @@ export function AppShell() {
     const unsub7 = subscribeWs('channel:deleted', () => void loadSidebarData());
     const unsub7b = subscribeWs('channel:updated', () => void loadSidebarData());
     const unsub7c = subscribeWs('user:updated', () => void loadSidebarData());
+    const unsub7d = subscribeWs('story:updated', () => void loadSidebarData());
     const unsub8 = subscribeWs('presence:update', (payload) => {
       const p = payload as { uid: string; isOnline: boolean; lastSeen: number };
       setChats((prev) =>
@@ -106,6 +109,13 @@ export function AppShell() {
             : c
         )
       );
+    });
+    const unsub9 = subscribeWs('notification:new', (payload) => {
+      const notif = payload as NotificationItem;
+      if (notif?.type === 'admin_notice') {
+        showToast(`${notif.title}: ${notif.body}`, 'info');
+        void loadSidebarData();
+      }
     });
     return () => {
       unsub1();
@@ -122,9 +132,11 @@ export function AppShell() {
       unsub7();
       unsub7b();
       unsub7c();
+      unsub7d();
       unsub8();
+      unsub9();
     };
-  }, [subscribeWs, loadSidebarData]);
+  }, [subscribeWs, loadSidebarData, showToast]);
 
   // Serverless / HTTP polling fallback when WebSocket is unavailable
   useEffect(() => {
@@ -137,18 +149,53 @@ export function AppShell() {
     return () => clearInterval(timer);
   }, [wsConnected, user, loadSidebarData]);
 
+  const isConversationScreen = useMemo(() => {
+    return (
+      location.pathname.startsWith('/chats/') ||
+      (location.pathname.startsWith('/groups/') && location.pathname !== '/groups/new') ||
+      (location.pathname.startsWith('/channels/') && location.pathname !== '/channels/new') ||
+      location.pathname.startsWith('/c/')
+    );
+  }, [location.pathname]);
+
+  const showConversationSidebar = useMemo(() => {
+    return (
+      location.pathname === '/app' ||
+      location.pathname.startsWith('/chats/') ||
+      location.pathname.startsWith('/groups/') ||
+      location.pathname.startsWith('/channels/') ||
+      location.pathname.startsWith('/c/')
+    );
+  }, [location.pathname]);
+
+  const openUnifiedSearch = useCallback(() => {
+    setSearchOpen(true);
+    if (!showConversationSidebar && location.pathname !== '/app') {
+      navigate('/app');
+    }
+  }, [location.pathname, navigate, showConversationSidebar]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('search') === '1') {
+      setSearchOpen(true);
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate]);
+
   // Desktop keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        navigate('/search');
+        openUnifiedSearch();
       } else if (e.altKey && e.key === '1') {
         e.preventDefault();
+        setSearchOpen(false);
         navigate('/app');
       } else if (e.altKey && e.key === '2') {
         e.preventDefault();
-        navigate('/search');
+        openUnifiedSearch();
       } else if (e.altKey && e.key === '3') {
         e.preventDefault();
         navigate('/settings');
@@ -156,7 +203,7 @@ export function AppShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate]);
+  }, [navigate, openUnifiedSearch]);
 
   // Keep AppShell pinned to the visible viewport when mobile soft keyboard opens
   useEffect(() => {
@@ -216,101 +263,26 @@ export function AppShell() {
     };
   }, []);
 
-  const isConversationScreen = useMemo(() => {
-    return (
-      location.pathname.startsWith('/chats/') ||
-      (location.pathname.startsWith('/groups/') && location.pathname !== '/groups/new') ||
-      (location.pathname.startsWith('/channels/') && location.pathname !== '/channels/new') ||
-      location.pathname.startsWith('/c/')
-    );
-  }, [location.pathname]);
 
-  const showConversationSidebar = useMemo(() => {
-    return (
-      location.pathname === '/app' ||
-      location.pathname.startsWith('/chats/') ||
-      location.pathname.startsWith('/groups/') ||
-      location.pathname.startsWith('/channels/') ||
-      location.pathname.startsWith('/c/')
-    );
-  }, [location.pathname]);
+  const categories = useMemo(() => user?.chatCategories || [], [user?.chatCategories]);
+
+  useEffect(() => {
+    if (filter !== 'all' && !categories.some((c) => c.id === filter)) {
+      setFilter('all');
+    }
+  }, [categories, filter]);
 
   const filteredItems = useMemo(() => {
-    const q = sidebarSearch.trim().toLowerCase();
-    const uid = user?.uid || '';
-
-    type UnifiedItem =
-      | { kind: 'chat'; id: string; sortTs: number; pinned: boolean; unread: number; archived: boolean; muted: boolean; data: Chat }
-      | { kind: 'group'; id: string; sortTs: number; pinned: boolean; unread: number; archived: boolean; muted: boolean; data: Group }
-      | { kind: 'channel'; id: string; sortTs: number; pinned: boolean; unread: number; archived: boolean; muted: boolean; data: Channel };
-
-    const items: UnifiedItem[] = [];
-
-    if (filter === 'all' || filter === 'unread' || filter === 'archived') {
-      for (const c of chats) {
-        const archived = Boolean(c.archivedBy[uid]);
-        if (filter === 'archived' && !archived) continue;
-        if (filter !== 'archived' && archived) continue;
-        const unread = c.unreadCounts[uid] || 0;
-        if (filter === 'unread' && unread === 0) continue;
-        if (
-          q &&
-          !c.otherUser?.displayName.toLowerCase().includes(q) &&
-          !c.otherUser?.username.toLowerCase().includes(q) &&
-          !c.lastMessage.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        items.push({
-          kind: 'chat',
-          id: c.chatId,
-          sortTs: c.lastMessageAt,
-          pinned: Boolean(c.pinnedBy[uid]),
-          unread,
-          archived,
-          muted: Boolean(c.mutedBy[uid]),
-          data: c,
-        });
-      }
-    }
-
-    if (filter === 'all' || filter === 'groups') {
-      for (const g of groups) {
-        if (q && !g.name.toLowerCase().includes(q) && !g.username.toLowerCase().includes(q)) continue;
-        items.push({
-          kind: 'group',
-          id: g.groupId,
-          sortTs: g.lastMessageAt,
-          pinned: false,
-          unread: 0,
-          archived: false,
-          muted: Boolean(g.isMuted),
-          data: g,
-        });
-      }
-    }
-
-    if (filter === 'all' || filter === 'channels') {
-      for (const ch of channels) {
-        if (q && !ch.name.toLowerCase().includes(q) && !ch.username.toLowerCase().includes(q)) continue;
-        items.push({
-          kind: 'channel',
-          id: ch.channelId,
-          sortTs: ch.lastPostAt,
-          pinned: false,
-          unread: 0,
-          archived: false,
-          muted: false,
-          data: ch,
-        });
-      }
-    }
-
-    return items.sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.sortTs - a.sortTs;
+    return filterConversationsByCategory({
+      chats,
+      groups,
+      channels,
+      uid: user?.uid || '',
+      activeCategoryId: filter,
+      categories,
+      searchQuery: '',
     });
-  }, [chats, groups, channels, filter, sidebarSearch, user?.uid]);
+  }, [chats, groups, channels, filter, categories, user?.uid]);
 
   if (!user) return null;
 
@@ -366,10 +338,11 @@ export function AppShell() {
 
             <NavLink
               to="/app"
+              onClick={() => setSearchOpen(false)}
               title="Messages (Alt+1)"
               className={({ isActive }) =>
                 `relative w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
-                  isActive || isConversationScreen
+                  !searchOpen && (isActive || isConversationScreen)
                     ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
                     : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`
@@ -383,19 +356,19 @@ export function AppShell() {
               )}
             </NavLink>
 
-            <NavLink
-              to="/search"
-              title="Global Search (Ctrl+K)"
-              className={({ isActive }) =>
-                `w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
-                  isActive
-                    ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
-                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
-                }`
-              }
+            <button
+              type="button"
+              onClick={openUnifiedSearch}
+              title="Search & Explore (Ctrl+K)"
+              aria-label="Search & Explore"
+              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
+                searchOpen
+                  ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
             >
-              <Compass className="w-5 h-5" />
-            </NavLink>
+              <Search className="w-5 h-5" />
+            </button>
 
             <NavLink
               to="/groups/new"
@@ -467,7 +440,14 @@ export function AppShell() {
             </NavLink>
 
             <Link to={`/u/${user.username}`} title={`${user.displayName} (@${user.username})`} className="mt-1">
-              <Avatar src={user.photoURL} name={user.displayName} size="sm" isOnline />
+              <Avatar
+                src={user.photoURL}
+                name={user.displayName}
+                size="sm"
+                isOnline
+                storyCount={user.storyCount}
+                hasUnviewedStories={user.hasUnviewedStories}
+              />
             </Link>
           </div>
         </aside>
@@ -475,125 +455,135 @@ export function AppShell() {
         {/* Desktop Conversation Sidebar */}
         {showConversationSidebar && (
           <aside className="hidden lg:flex flex-col w-[320px] shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">ChatBoat</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Sail Into Conversations</p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Link
-                    to="/search"
-                    title="Explore"
-                    aria-label="Explore"
-                    className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center transition-colors"
-                  >
-                    <Compass className="w-4 h-4" />
-                  </Link>
-                  <div ref={plusMenuRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setPlusMenuOpen((v) => !v)}
-                      title="Create Group or Channel"
-                      aria-label="Create Group or Channel"
-                      aria-expanded={plusMenuOpen}
-                      className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center transition-colors"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                    {plusMenuOpen && (
-                      <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1 z-40">
-                        <Link
-                          to="/groups/new"
-                          onClick={() => setPlusMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            {searchOpen ? (
+              <UnifiedSearchPanel
+                compact
+                chats={chats}
+                groups={groups}
+                channels={channels}
+                uid={user.uid}
+                onClose={() => setSearchOpen(false)}
+              />
+            ) : (
+              <>
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">ChatBoat</h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Sail Into Conversations</p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSearchOpen(true)}
+                        title="Search & Explore"
+                        aria-label="Search & Explore"
+                        className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center transition-colors"
+                      >
+                        <Search className="w-4 h-4" />
+                      </button>
+                      <div ref={plusMenuRef} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setPlusMenuOpen((v) => !v)}
+                          title="Create Group or Channel"
+                          aria-label="Create Group or Channel"
+                          aria-expanded={plusMenuOpen}
+                          className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center transition-colors"
                         >
-                          <Users className="w-4 h-4 text-sky-600 shrink-0" />
-                          <span>New Group</span>
-                        </Link>
-                        <Link
-                          to="/channels/new"
-                          onClick={() => setPlusMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <Radio className="w-4 h-4 text-sky-600 shrink-0" />
-                          <span>New Channel</span>
-                        </Link>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={sidebarSearch}
-                  onChange={(e) => setSidebarSearch(e.target.value)}
-                  placeholder="Filter conversations..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
-                {(
-                  [
-                    ['all', 'All'],
-                    ['unread', 'Unread'],
-                    ['groups', 'Groups'],
-                    ['channels', 'Channels'],
-                    ['archived', 'Archived'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    onClick={() => setFilter(key)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                      filter === key
-                        ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-              {listLoading ? (
-                <div className="space-y-2 p-2">
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <div key={n} className="flex items-center gap-3 p-2 rounded-xl animate-pulse">
-                      <div className="w-11 h-11 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0" />
-                      <div className="flex-1 space-y-2">
-                        <div className="h-3.5 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-3 w-4/5 rounded bg-slate-100 dark:bg-slate-800/60" />
+                          <Plus className="w-4 h-4" />
+                        </button>
+                        {plusMenuOpen && (
+                          <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-1 z-40">
+                            <Link
+                              to="/groups/new"
+                              onClick={() => setPlusMenuOpen(false)}
+                              className="flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Users className="w-4 h-4 text-sky-600 shrink-0" />
+                              <span>New Group</span>
+                            </Link>
+                            <Link
+                              to="/channels/new"
+                              onClick={() => setPlusMenuOpen(false)}
+                              className="flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Radio className="w-4 h-4 text-sky-600 shrink-0" />
+                              <span>New Channel</span>
+                            </Link>
+                          </div>
+                        )}
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : filteredItems.length === 0 ? (
-                <div className="py-12 px-4 text-center">
-                  <div className="w-11 h-11 rounded-2xl bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center mx-auto">
-                    {filter === 'archived' ? <Archive className="w-5 h-5" /> : <MessageSquare className="w-5 h-5" />}
                   </div>
-                  <p className="mt-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {filter === 'archived' ? 'No archived chats' : 'No conversations yet'}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Search for people, join a group, or subscribe to a public channel.
-                  </p>
-                  <Link
-                    to="/search"
-                    className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    <span>Explore ChatBoat</span>
-                  </Link>
+
+                  {categories.length > 0 && (
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl overflow-x-auto">
+                      <button
+                        type="button"
+                        onClick={() => setFilter('all')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          filter === 'all'
+                            ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {categories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setFilter(cat.id)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                            filter === cat.id
+                              ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {cat.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ) : (
+
+                <StoriesBar compact />
+
+                <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+                  {listLoading ? (
+                    <div className="space-y-2 p-2">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <div key={n} className="flex items-center gap-3 p-2 rounded-xl animate-pulse">
+                          <div className="w-11 h-11 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0" />
+                          <div className="flex-1 space-y-2">
+                            <div className="h-3.5 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
+                            <div className="h-3 w-4/5 rounded bg-slate-100 dark:bg-slate-800/60" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : filteredItems.length === 0 ? (
+                    <div className="py-12 px-4 text-center">
+                      <div className="w-11 h-11 rounded-2xl bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center mx-auto">
+                        {filter === 'archived' ? <Archive className="w-5 h-5" /> : <MessageSquare className="w-5 h-5" />}
+                      </div>
+                      <p className="mt-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {filter === 'archived' ? 'No archived chats' : 'No conversations yet'}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        Search for people, join a group, or subscribe to a public channel.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSearchOpen(true)}
+                        className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>Search ChatBoat</span>
+                      </button>
+                    </div>
+                  ) : (
                 filteredItems.map((item) => {
                   if (item.kind === 'chat') {
                     const c = item.data;
@@ -613,6 +603,8 @@ export function AppShell() {
                           name={c.otherUser?.displayName || 'User'}
                           size="md"
                           isOnline={Boolean(c.otherUser?.isOnline)}
+                          storyCount={c.otherUser?.storyCount}
+                          hasUnviewedStories={c.otherUser?.hasUnviewedStories}
                         />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
@@ -720,24 +712,27 @@ export function AppShell() {
                   );
                 })
               )}
-            </div>
+                </div>
+              </>
+            )}
           </aside>
         )}
 
         {/* Main Center Viewport */}
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
-          <Outlet context={{ chats, groups, channels, listLoading, refreshSidebar: loadSidebarData }} />
+          <Outlet context={{ chats, groups, channels, listLoading, refreshSidebar: loadSidebarData, searchOpen, setSearchOpen }} />
         </main>
       </div>
 
       {/* Mobile Bottom Navigation Bar (hidden inside active conversations so keyboard & composer stay unobstructed) */}
       {!isConversationScreen && (
-        <nav className="lg:hidden shrink-0 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 items-center px-2 z-30">
+        <nav className="lg:hidden shrink-0 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 items-center px-2 z-30">
           <NavLink
             to="/app"
+            onClick={() => setSearchOpen(false)}
             className={({ isActive }) =>
               `min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-                isActive ? 'text-sky-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
+                isActive && !searchOpen ? 'text-sky-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
               }`
             }
           >
@@ -753,19 +748,8 @@ export function AppShell() {
           </NavLink>
 
           <NavLink
-            to="/search"
-            className={({ isActive }) =>
-              `min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-                isActive ? 'text-sky-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
-              }`
-            }
-          >
-            <Compass className="w-5 h-5" />
-            <span>Explore</span>
-          </NavLink>
-
-          <NavLink
             to="/settings"
+            onClick={() => setSearchOpen(false)}
             className={({ isActive }) =>
               `min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
                 isActive ? 'text-sky-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'

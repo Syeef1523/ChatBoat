@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import crypto from 'node:crypto';
-import { db, persistDb } from './store.ts';
+import { db, persistDb, PRESENCE_ONLINE_TTL_MS } from './store.ts';
 import { sendGroupMessageCore, sendPrivateMessageCore } from './messaging.ts';
 
 interface ClientSocket {
@@ -115,8 +115,11 @@ export function setupWebSocketServer(server: HttpServer): void {
     }
     clientsByUid.get(user.uid)!.add(client);
 
+    const now = Date.now();
+    session.isOnline = true;
+    session.lastActiveAt = now;
     user.isOnline = true;
-    user.lastSeen = Date.now();
+    user.lastSeen = now;
     void persistDb();
 
     // Notify conversation partners that user is online
@@ -169,6 +172,7 @@ export function setupWebSocketServer(server: HttpServer): void {
                     type: msg.payload.type ? String(msg.payload.type) : 'text',
                     text: msg.payload.text ? String(msg.payload.text) : '',
                     imageURL: msg.payload.imageURL ? String(msg.payload.imageURL) : '',
+                    imageURLs: Array.isArray(msg.payload.imageURLs) ? msg.payload.imageURLs.map(String) : undefined,
                     replyToId: msg.payload.replyToId ? String(msg.payload.replyToId) : null,
                     forwardedFrom:
                       msg.payload.forwardedFrom && typeof msg.payload.forwardedFrom === 'object'
@@ -194,6 +198,7 @@ export function setupWebSocketServer(server: HttpServer): void {
                     type: msg.payload.type ? String(msg.payload.type) : 'text',
                     text: msg.payload.text ? String(msg.payload.text) : '',
                     imageURL: msg.payload.imageURL ? String(msg.payload.imageURL) : '',
+                    imageURLs: Array.isArray(msg.payload.imageURLs) ? msg.payload.imageURLs.map(String) : undefined,
                     replyToId: msg.payload.replyToId ? String(msg.payload.replyToId) : null,
                   },
                   { emitToUser, emitToUsers }
@@ -203,9 +208,49 @@ export function setupWebSocketServer(server: HttpServer): void {
           if (ws.readyState === WebSocket.OPEN && requestId) {
             ws.send(JSON.stringify({ event: 'ws:ack', payload: { requestId, ...result } }));
           }
+        } else if (msg.event === 'presence' && msg.payload) {
+          const online = msg.payload.online !== false;
+          const currentUser = db.users[user.uid];
+          if (currentUser) {
+            const now = Date.now();
+            if (db.sessions[sessionId]) {
+              db.sessions[sessionId].isOnline = online;
+              if (online) {
+                db.sessions[sessionId].lastActiveAt = now;
+              }
+            }
+            const hasActiveOtherSession = Object.values(db.sessions).some(
+              (s) =>
+                s.sessionId !== sessionId &&
+                s.uid === user.uid &&
+                s.isOnline === true &&
+                now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+            );
+            const nextOnline = online || hasActiveOtherSession;
+            const wasOnline = currentUser.isOnline;
+            if (online) {
+              currentUser.isOnline = true;
+              currentUser.lastSeen = now;
+            } else if (!hasActiveOtherSession) {
+              currentUser.isOnline = false;
+              currentUser.lastSeen = now;
+            }
+            if (wasOnline !== nextOnline) {
+              void persistDb();
+              broadcastPresence(user.uid, nextOnline, currentUser.lastSeen);
+            }
+          }
         } else if (msg.event === 'ping') {
+          const currentUser = db.users[user.uid];
+          const now = Date.now();
+          if (currentUser?.isOnline) {
+            currentUser.lastSeen = now;
+            if (db.sessions[sessionId]) {
+              db.sessions[sessionId].lastActiveAt = now;
+            }
+          }
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ event: 'pong', payload: { ts: Date.now() } }));
+            ws.send(JSON.stringify({ event: 'pong', payload: { ts: now } }));
           }
         }
       } catch {
@@ -214,6 +259,9 @@ export function setupWebSocketServer(server: HttpServer): void {
     });
 
     ws.on('close', () => {
+      if (db.sessions[sessionId]) {
+        db.sessions[sessionId].isOnline = false;
+      }
       const set = clientsByUid.get(user.uid);
       if (set) {
         set.delete(client);
@@ -221,10 +269,20 @@ export function setupWebSocketServer(server: HttpServer): void {
           clientsByUid.delete(user.uid);
           const currentUser = db.users[user.uid];
           if (currentUser) {
-            currentUser.isOnline = false;
-            currentUser.lastSeen = Date.now();
-            void persistDb();
-            broadcastPresence(user.uid, false, currentUser.lastSeen);
+            const now = Date.now();
+            const hasActiveOtherSession = Object.values(db.sessions).some(
+              (s) =>
+                s.sessionId !== sessionId &&
+                s.uid === user.uid &&
+                s.isOnline === true &&
+                now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+            );
+            if (!hasActiveOtherSession) {
+              currentUser.isOnline = false;
+              currentUser.lastSeen = now;
+              void persistDb();
+              broadcastPresence(user.uid, false, currentUser.lastSeen);
+            }
           }
         }
       }
@@ -232,7 +290,7 @@ export function setupWebSocketServer(server: HttpServer): void {
   });
 }
 
-function broadcastPresence(uid: string, isOnline: boolean, lastSeen: number): void {
+export function broadcastPresence(uid: string, isOnline: boolean, lastSeen: number): void {
   const user = db.users[uid];
   if (!user || !user.privacyPrefs.showOnlineStatus) return;
 

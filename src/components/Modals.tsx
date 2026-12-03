@@ -1,33 +1,57 @@
-import React, { useEffect, useState } from 'react';
-import { X, Download, AlertTriangle, Flag, Forward, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, Download, AlertTriangle, Flag, Forward, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 import { ApiError, apiFetch, useResolvedAssetUrl } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Chat, Group } from '../types/chatboat';
-import { Avatar } from './Avatar';
+import { Avatar, ResolvedImage } from './Avatar';
 
 export function ImageLightbox({
   src,
+  images,
+  initialIndex = 0,
   alt,
   onClose,
 }: {
   src: string | null;
+  images?: string[];
+  initialIndex?: number;
   alt?: string;
   onClose: () => void;
 }) {
+  const gallery = useMemo(() => {
+    if (images && images.length > 0) return images;
+    return src ? [src] : [];
+  }, [images, src]);
+
+  const [activeIndex, setActiveIndex] = useState(0);
   const [downloading, setDownloading] = useState(false);
-  const resolvedSrc = useResolvedAssetUrl(src || '');
 
   useEffect(() => {
-    if (!src) return;
+    if (gallery.length === 0) return;
+    const clamped = Math.max(0, Math.min(initialIndex, gallery.length - 1));
+    setActiveIndex(clamped);
+  }, [gallery, initialIndex]);
+
+  const currentSrc = gallery[activeIndex] || '';
+  const resolvedSrc = useResolvedAssetUrl(currentSrc);
+
+  useEffect(() => {
+    if (gallery.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowLeft' && gallery.length > 1) {
+        setActiveIndex((prev) => (prev - 1 + gallery.length) % gallery.length);
+      } else if (e.key === 'ArrowRight' && gallery.length > 1) {
+        setActiveIndex((prev) => (prev + 1) % gallery.length);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [src, onClose]);
+  }, [gallery.length, onClose]);
 
-  if (!src) return null;
+  if (gallery.length === 0 || !currentSrc) return null;
 
   const handleDownload = async () => {
     if (downloading) return;
@@ -35,7 +59,7 @@ export function ImageLightbox({
 
     const getFilename = (mimeType?: string) => {
       try {
-        const pathname = new URL(src, window.location.origin).pathname;
+        const pathname = new URL(currentSrc, window.location.origin).pathname;
         const base = pathname.split('/').pop() || '';
         if (/\.[a-z0-9]{2,5}$/i.test(base)) return base;
       } catch {
@@ -73,12 +97,21 @@ export function ImageLightbox({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-sm flex flex-col items-center justify-center p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
-      <div className="absolute top-4 right-4 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+      {gallery.length > 1 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-4 left-4 px-3 py-1.5 rounded-xl bg-white/10 text-white text-xs font-semibold tabular-nums"
+        >
+          {activeIndex + 1} / {gallery.length}
+        </div>
+      )}
+
+      <div className="absolute top-4 right-4 flex items-center gap-2 z-10" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           onClick={() => void handleDownload()}
@@ -96,13 +129,69 @@ export function ImageLightbox({
           <X className="w-5 h-5" />
         </button>
       </div>
-      <img
-        src={resolvedSrc}
-        alt={alt || 'Shared photo'}
-        referrerPolicy="no-referrer"
-        onClick={(e) => e.stopPropagation()}
-        className="max-w-full max-h-[85vh] rounded-2xl object-contain shadow-2xl"
-      />
+
+      <div className="relative flex items-center justify-center w-full max-w-5xl flex-1 min-h-0">
+        {gallery.length > 1 && (
+          <button
+            type="button"
+            aria-label="Previous photo"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveIndex((prev) => (prev - 1 + gallery.length) % gallery.length);
+            }}
+            className="absolute left-1 sm:left-3 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center transition-colors"
+          >
+            <ChevronLeft className="w-6 h-6" />
+          </button>
+        )}
+
+        <img
+          src={resolvedSrc}
+          alt={alt || `Shared photo ${activeIndex + 1}`}
+          referrerPolicy="no-referrer"
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-full max-h-[75vh] rounded-2xl object-contain shadow-2xl"
+        />
+
+        {gallery.length > 1 && (
+          <button
+            type="button"
+            aria-label="Next photo"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveIndex((prev) => (prev + 1) % gallery.length);
+            }}
+            className="absolute right-1 sm:right-3 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center transition-colors"
+          >
+            <ChevronRight className="w-6 h-6" />
+          </button>
+        )}
+      </div>
+
+      {gallery.length > 1 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-3 flex items-center gap-2 max-w-full overflow-x-auto px-2 py-1"
+        >
+          {gallery.map((thumb, idx) => (
+            <button
+              key={`${thumb}-${idx}`}
+              type="button"
+              onClick={() => setActiveIndex(idx)}
+              className={`w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
+                idx === activeIndex ? 'border-sky-400 scale-105' : 'border-transparent opacity-60 hover:opacity-100'
+              }`}
+            >
+              <ResolvedImage
+                src={thumb}
+                alt={`Thumbnail ${idx + 1}`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -301,7 +390,7 @@ export function ForwardModal({
   onClose,
 }: {
   open: boolean;
-  payload: { type: 'text' | 'image'; text: string; imageURL?: string; senderName: string } | null;
+  payload: { type: 'text' | 'image'; text: string; imageURL?: string; imageURLs?: string[]; senderName: string } | null;
   onClose: () => void;
 }) {
   const { sendWsRequest } = useAuth();
@@ -341,12 +430,20 @@ export function ForwardModal({
     (g) => !q || g.name.toLowerCase().includes(q) || g.username.toLowerCase().includes(q)
   );
 
+  const normalizedImageURLs =
+    payload.imageURLs && payload.imageURLs.length > 0
+      ? payload.imageURLs
+      : payload.imageURL
+        ? [payload.imageURL]
+        : [];
+
   const forwardToChat = async (chatId: string) => {
     setSendingId(chatId);
     const msgPayload = {
       type: payload.type,
       text: payload.text,
-      imageURL: payload.imageURL || '',
+      imageURL: normalizedImageURLs[0] || '',
+      ...(normalizedImageURLs.length > 0 ? { imageURLs: normalizedImageURLs } : {}),
       forwardedFrom: { name: payload.senderName },
     };
     try {
@@ -379,7 +476,8 @@ export function ForwardModal({
     const msgPayload = {
       type: payload.type,
       text: payload.text,
-      imageURL: payload.imageURL || '',
+      imageURL: normalizedImageURLs[0] || '',
+      ...(normalizedImageURLs.length > 0 ? { imageURLs: normalizedImageURLs } : {}),
     };
     try {
       try {
@@ -450,7 +548,13 @@ export function ForwardModal({
                   disabled={sendingId === c.chatId}
                   className="w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors"
                 >
-                  <Avatar src={c.otherUser?.photoURL} name={c.otherUser?.displayName || 'Chat'} size="sm" />
+                  <Avatar
+                    src={c.otherUser?.photoURL}
+                    name={c.otherUser?.displayName || 'Chat'}
+                    size="sm"
+                    storyCount={c.otherUser?.storyCount}
+                    hasUnviewedStories={c.otherUser?.hasUnviewedStories}
+                  />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                       {c.otherUser?.displayName || 'User'}

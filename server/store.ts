@@ -19,6 +19,7 @@ import type {
   Channel,
   ChannelPost,
   Chat,
+  ChatCategory,
   Group,
   GroupMember,
   GroupMessage,
@@ -64,6 +65,7 @@ export interface StoredUser {
   language: string;
   notificationPrefs: NotificationPrefs;
   privacyPrefs: PrivacyPrefs;
+  chatCategories?: ChatCategory[];
   createdAt: number;
   updatedAt: number;
 }
@@ -71,6 +73,19 @@ export interface StoredUser {
 export type StoredChannelPost = ChannelPost & {
   viewedBy?: string[];
 };
+
+export const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface StoredStory {
+  storyId: string;
+  authorId: string;
+  imageURL: string;
+  caption: string;
+  createdAt: number;
+  expiresAt: number;
+  viewedBy: Record<string, number>;
+  likedBy?: Record<string, number>;
+}
 
 export interface VerificationTokenRecord {
   token: string;
@@ -110,6 +125,7 @@ export interface DatabaseState {
   reports: ReportItem[];
   adminLogs: AdminLog[];
   imageMetadata: Record<string, ImageMetadata>;
+  stories: Record<string, StoredStory[]>;
   apkDownloadUrl?: string;
   ownerMessageSetting?: 'everyone' | 'verified_only' | 'selected_only';
   ownerAllowedUsernames?: string[];
@@ -153,6 +169,7 @@ const EMPTY_STATE: DatabaseState = {
   reports: [],
   adminLogs: [],
   imageMetadata: {},
+  stories: {},
   apkDownloadUrl: '',
   ownerMessageSetting: 'everyone',
   ownerAllowedUsernames: [],
@@ -185,9 +202,13 @@ export function ensureSystemBots(): void {
   const existing = db.users[CB_NOTIFICATIONS_BOT_UID];
   const botUsername = existing?.username || CB_NOTIFICATIONS_BOT_USERNAME;
   const botUsernameLower = botUsername.toLowerCase();
+  const botUserId =
+    existing?.userId && /^\d{10}$/.test(existing.userId)
+      ? existing.userId
+      : generateUniqueTenDigitEntityId();
   db.users[CB_NOTIFICATIONS_BOT_UID] = {
     uid: CB_NOTIFICATIONS_BOT_UID,
-    userId: existing?.userId && /^\d{8}$/.test(existing.userId) ? existing.userId : '10000001',
+    userId: botUserId,
     displayName: existing?.displayName || 'CB Notifications',
     username: botUsername,
     usernameLowercase: botUsernameLower,
@@ -229,6 +250,7 @@ export function ensureSystemBots(): void {
       allowGroupInvites: false,
       showPhoneNumber: false,
     },
+    chatCategories: Array.isArray(existing?.chatCategories) ? existing.chatCategories : [],
     createdAt: existing?.createdAt || now,
     updatedAt: existing?.updatedAt || now,
   };
@@ -476,6 +498,45 @@ export function generateUniqueEightDigitUserId(): string {
   return '99999999';
 }
 
+export function collectUsedTenDigitEntityIds(extraUsed?: Set<string>): Set<string> {
+  const used = new Set<string>(extraUsed || []);
+  for (const id of Object.keys(db.userIdRegistry || {})) {
+    if (/^\d{10}$/.test(id)) used.add(id);
+  }
+  for (const u of Object.values(db.users || {})) {
+    if (u.userId && /^\d{10}$/.test(u.userId)) used.add(u.userId);
+  }
+  for (const g of Object.values(db.groups || {})) {
+    if (g.userId && /^\d{10}$/.test(g.userId)) used.add(g.userId);
+  }
+  for (const c of Object.values(db.channels || {})) {
+    if (c.userId && /^\d{10}$/.test(c.userId)) used.add(c.userId);
+  }
+  return used;
+}
+
+export function generateUniqueTenDigitEntityId(extraUsed?: Set<string>): string {
+  const used = collectUsedTenDigitEntityIds(extraUsed);
+  for (let i = 0; i < 400; i += 1) {
+    const buf = crypto.randomBytes(6);
+    const high = ((buf[0] << 8) | buf[1]) >>> 0;
+    const low = ((buf[2] << 24) | (buf[3] << 16) | (buf[4] << 8) | buf[5]) >>> 0;
+    const combined = high * 4294967296 + low;
+    const num = 1000000000 + (combined % 9000000000);
+    const candidate = String(num);
+    if (!used.has(candidate)) {
+      return candidate;
+    }
+  }
+  for (let n = 1000000000; n <= 9999999999; n += 1) {
+    const candidate = String(n);
+    if (!used.has(candidate)) {
+      return candidate;
+    }
+  }
+  return '9999999999';
+}
+
 export function generateSixDigitOtp(): string {
   const buf = crypto.randomBytes(4);
   const num = 100000 + ((((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0) % 900000);
@@ -490,7 +551,8 @@ export function ensureUserIdentityMigrations(): void {
 
   const nextUserIdRegistry: Record<string, string> = {};
   const nextPhoneRegistry: Record<string, string> = {};
-  const usedIds = new Set<string>([OWNER_USER_ID]);
+  const usedEightDigitIds = new Set<string>([OWNER_USER_ID]);
+  const usedTenDigitIds = new Set<string>();
 
   const ownerEmail = (process.env.OWNER_EMAIL || 'syeef021@gmail.com').trim().toLowerCase();
   const sortedUsers = Object.values(db.users || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -500,6 +562,9 @@ export function ensureUserIdentityMigrations(): void {
       u.privacyPrefs = defaultPrivacyPrefs();
     } else if (typeof u.privacyPrefs.showPhoneNumber !== 'boolean') {
       u.privacyPrefs.showPhoneNumber = !u.isBot;
+    }
+    if (!Array.isArray(u.chatCategories)) {
+      u.chatCategories = [];
     }
 
     if (typeof u.phoneCountryCode !== 'string') u.phoneCountryCode = '';
@@ -516,17 +581,39 @@ export function ensureUserIdentityMigrations(): void {
         u.phoneNumber = OWNER_PHONE_FORMATTED;
         u.phoneNormalized = OWNER_PHONE_NORMALIZED;
       }
-    } else {
-      if (!u.userId || !/^\d{8}$/.test(u.userId) || u.userId === OWNER_USER_ID || usedIds.has(u.userId)) {
-        u.userId = deterministicEightDigitFallback(u.uid, usedIds);
+    } else if (u.isBot) {
+      if (!u.userId || !/^\d{10}$/.test(u.userId) || usedTenDigitIds.has(u.userId)) {
+        u.userId = generateUniqueTenDigitEntityId(usedTenDigitIds);
       }
-      usedIds.add(u.userId);
+      usedTenDigitIds.add(u.userId);
+      nextUserIdRegistry[u.userId] = u.uid;
+    } else {
+      if (!u.userId || !/^\d{8}$/.test(u.userId) || u.userId === OWNER_USER_ID || usedEightDigitIds.has(u.userId)) {
+        u.userId = deterministicEightDigitFallback(u.uid, usedEightDigitIds);
+      }
+      usedEightDigitIds.add(u.userId);
       nextUserIdRegistry[u.userId] = u.uid;
     }
 
     if (u.phoneNormalized) {
       nextPhoneRegistry[u.phoneNormalized] = u.uid;
     }
+  }
+
+  const sortedGroups = Object.values(db.groups || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const g of sortedGroups) {
+    if (!g.userId || !/^\d{10}$/.test(g.userId) || usedTenDigitIds.has(g.userId)) {
+      g.userId = generateUniqueTenDigitEntityId(usedTenDigitIds);
+    }
+    usedTenDigitIds.add(g.userId);
+  }
+
+  const sortedChannels = Object.values(db.channels || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const c of sortedChannels) {
+    if (!c.userId || !/^\d{10}$/.test(c.userId) || usedTenDigitIds.has(c.userId)) {
+      c.userId = generateUniqueTenDigitEntityId(usedTenDigitIds);
+    }
+    usedTenDigitIds.add(c.userId);
   }
 
   db.userIdRegistry = nextUserIdRegistry;
@@ -569,9 +656,36 @@ export function defaultPrivacyPrefs(): PrivacyPrefs {
   };
 }
 
+export const PRESENCE_ONLINE_TTL_MS = 45_000;
+
+export function isUserEffectivelyOnline(user: StoredUser, now = Date.now()): boolean {
+  if (user.isBot) return true;
+  if (user.isBanned) return false;
+  if (!user.isOnline) return false;
+  const lastActive = Number(user.lastSeen || 0);
+  if (!lastActive) return false;
+  return now - lastActive <= PRESENCE_ONLINE_TTL_MS;
+}
+
 export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
   const isSelfOrOwner = viewerUid === user.uid || (viewerUid ? db.users[viewerUid]?.isOwner : false);
   const showPhonePublicly = user.privacyPrefs?.showPhoneNumber !== false && Boolean(user.phoneNumber);
+  const canSeeOnline = isSelfOrOwner || user.privacyPrefs.showOnlineStatus;
+  const canSeeLastSeen = isSelfOrOwner || user.privacyPrefs.showLastSeen;
+  const effectivelyOnline = isUserEffectivelyOnline(user);
+  const blocked =
+    Boolean(viewerUid && viewerUid !== user.uid && isUserBlockedEitherWay(viewerUid, user.uid));
+  const activeStories =
+    user.isBot || user.isNonRepliable || user.isBanned || blocked
+      ? []
+      : getActiveStoriesForUser(user.uid);
+  const storyCount = activeStories.length;
+  const hasUnviewedStories =
+    storyCount > 0
+      ? viewerUid && viewerUid !== user.uid
+        ? activeStories.some((s) => !s.viewedBy?.[viewerUid])
+        : true
+      : false;
   return {
     uid: user.uid,
     userId: user.userId || '',
@@ -588,8 +702,10 @@ export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
     isOwner: user.isOwner,
     isBot: Boolean(user.isBot),
     isNonRepliable: Boolean(user.isNonRepliable),
-    isOnline: isSelfOrOwner || user.privacyPrefs.showOnlineStatus ? user.isOnline : false,
-    lastSeen: isSelfOrOwner || user.privacyPrefs.showLastSeen ? user.lastSeen : 0,
+    isOnline: canSeeOnline ? effectivelyOnline : false,
+    lastSeen: canSeeLastSeen ? user.lastSeen : 0,
+    storyCount,
+    hasUnviewedStories,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -597,6 +713,12 @@ export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
 
 export function toPrivateUser(user: StoredUser): UserPrivate {
   const showPhonePublicly = user.privacyPrefs?.showPhoneNumber !== false && Boolean(user.phoneNumber);
+  const effectivelyOnline = isUserEffectivelyOnline(user);
+  const activeStories =
+    user.isBot || user.isNonRepliable || user.isBanned
+      ? []
+      : getActiveStoriesForUser(user.uid);
+  const storyCount = activeStories.length;
   return {
     uid: user.uid,
     userId: user.userId || '',
@@ -618,8 +740,10 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
     isOwner: user.isOwner,
     isBot: Boolean(user.isBot),
     isNonRepliable: Boolean(user.isNonRepliable),
-    isOnline: user.isOnline,
+    isOnline: effectivelyOnline,
     lastSeen: user.lastSeen,
+    storyCount,
+    hasUnviewedStories: storyCount > 0,
     themePreference: user.themePreference,
     language: user.language,
     notificationPrefs: user.notificationPrefs,
@@ -627,6 +751,7 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
       ...defaultPrivacyPrefs(),
       ...user.privacyPrefs,
     },
+    chatCategories: Array.isArray(user.chatCategories) ? user.chatCategories : [],
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -686,8 +811,9 @@ export function isValidUsernameForUser(username: string, allowOwnerRule: boolean
   return allowOwnerRule ? isValidOwnerUsername(username) : isValidSixLetterUsername(username);
 }
 
-export function isValidEntityUsername(username: string): boolean {
-  return /^[a-zA-Z0-9_]{4,24}$/.test(username) && !RESERVED_USERNAMES.has(username.toLowerCase());
+export function isValidEntityUsername(username: string, allowOwnerRule = false): boolean {
+  const pattern = allowOwnerRule ? /^[a-zA-Z0-9_]{4,24}$/ : /^[a-zA-Z0-9_]{6,24}$/;
+  return pattern.test(username) && !RESERVED_USERNAMES.has(username.toLowerCase());
 }
 
 export function addNotification(params: {
@@ -887,4 +1013,47 @@ export function deliverOfficialBotMessage(
     chat: { ...chat, otherUser: toPublicUser(bot, recipientUid) },
     message: msg,
   };
+}
+
+export function pruneAllExpiredStories(now = Date.now()): boolean {
+  if (!db.stories) {
+    db.stories = {};
+    return false;
+  }
+  let changed = false;
+  for (const authorId of Object.keys(db.stories)) {
+    const list = db.stories[authorId];
+    if (!Array.isArray(list)) {
+      delete db.stories[authorId];
+      changed = true;
+      continue;
+    }
+    const active = list.filter((s) => s && typeof s.expiresAt === 'number' && s.expiresAt > now);
+    if (active.length !== list.length) {
+      changed = true;
+    }
+    if (active.length === 0) {
+      delete db.stories[authorId];
+    } else if (active.length !== list.length) {
+      db.stories[authorId] = active.sort((a, b) => a.createdAt - b.createdAt);
+    }
+  }
+  return changed;
+}
+
+export function getActiveStoriesForUser(authorId: string, now = Date.now()): StoredStory[] {
+  if (!db.stories) db.stories = {};
+  const list = db.stories[authorId];
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const active = list
+    .filter((s) => s && typeof s.expiresAt === 'number' && s.expiresAt > now)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  if (active.length !== list.length) {
+    if (active.length === 0) {
+      delete db.stories[authorId];
+    } else {
+      db.stories[authorId] = active;
+    }
+  }
+  return active;
 }

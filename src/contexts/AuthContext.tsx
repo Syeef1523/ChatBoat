@@ -115,6 +115,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             void refreshUser();
             return;
           }
+          if (parsed.event === 'user:updated') {
+            const data = parsed.payload as { user?: { uid?: string } };
+            if (data?.user?.uid === user.uid) {
+              void refreshUser();
+            }
+          }
+          if (parsed.event === 'story:updated') {
+            const data = parsed.payload as { authorId?: string };
+            if (data?.authorId === user.uid) {
+              void refreshUser();
+            }
+          }
           if (parsed.event === 'chat:message') {
             const data = parsed.payload as { chat?: { otherUser?: { displayName?: string } }; message?: { senderId?: string; text?: string } };
             if (
@@ -174,7 +186,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setServerlessMode(false);
       connect();
       pingInterval = setInterval(() => {
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
+        if (
+          wsRef.current?.readyState === WebSocket.OPEN &&
+          (typeof document === 'undefined' || document.visibilityState === 'visible')
+        ) {
           wsRef.current.send(JSON.stringify({ event: 'ping' }));
         }
       }, 25_000);
@@ -195,6 +210,70 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [user?.uid, user?.isBanned, user?.notificationPrefs?.browserPush, refreshUser]);
+
+  // Active browser presence heartbeat & visibility/unload offline sync (static HTML/CSS/JS, serverless, and WS)
+  useEffect(() => {
+    if (!user || user.isBanned) return;
+
+    let disposed = false;
+    let offlineSentForHidden = false;
+
+    const sendPresence = (online: boolean) => {
+      if (disposed && online) return;
+      if (!online) {
+        if (offlineSentForHidden) return;
+        offlineSentForHidden = true;
+      } else {
+        offlineSentForHidden = false;
+      }
+
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ event: 'presence', payload: { online } }));
+        return;
+      }
+
+      void apiFetch('/api/users/me/presence', {
+        method: 'POST',
+        body: JSON.stringify({ online }),
+      }).catch(() => {});
+    };
+
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      sendPresence(true);
+    } else {
+      sendPresence(false);
+    }
+
+    const heartbeat = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        sendPresence(true);
+      }
+    }, 20_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        sendPresence(true);
+      } else {
+        sendPresence(false);
+      }
+    };
+
+    const handlePageExit = () => {
+      sendPresence(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageExit);
+    window.addEventListener('beforeunload', handlePageExit);
+
+    return () => {
+      disposed = true;
+      clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageExit);
+      window.removeEventListener('beforeunload', handlePageExit);
+    };
+  }, [user?.uid, user?.isBanned]);
 
   const subscribeWs = useCallback((event: string, handler: WsHandler) => {
     if (!listenersRef.current.has(event)) {

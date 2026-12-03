@@ -17,6 +17,20 @@ export interface PrivacyPrefs {
   showPhoneNumber: boolean;
 }
 
+export type BuiltinCategoryKind = 'unread' | 'users' | 'private' | 'groups' | 'channels' | 'bots' | 'archived';
+
+export interface ChatCategory {
+  id: string;
+  name: string;
+  kind: BuiltinCategoryKind | 'custom';
+  includeChats?: boolean;
+  includeGroups?: boolean;
+  includeChannels?: boolean;
+  includeBots?: boolean;
+  onlyUnread?: boolean;
+  includedIds?: string[];
+}
+
 export interface UserPublic {
   uid: string;
   userId: string;
@@ -35,6 +49,8 @@ export interface UserPublic {
   isNonRepliable?: boolean;
   isOnline: boolean;
   lastSeen: number;
+  storyCount?: number;
+  hasUnviewedStories?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -49,6 +65,7 @@ export interface UserPrivate extends UserPublic {
   language: string;
   notificationPrefs: NotificationPrefs;
   privacyPrefs: PrivacyPrefs;
+  chatCategories?: ChatCategory[];
 }
 
 export interface MessageReplySnapshot {
@@ -57,6 +74,9 @@ export interface MessageReplySnapshot {
   senderName: string;
   type: 'text' | 'image';
   text: string;
+  storyId?: string;
+  storyImageURL?: string;
+  storyCaption?: string;
 }
 
 export interface Message {
@@ -66,6 +86,7 @@ export interface Message {
   type: 'text' | 'image';
   text: string;
   imageURL: string;
+  imageURLs?: string[];
   replyTo: MessageReplySnapshot | null;
   forwardedFrom: { name: string; username?: string } | null;
   reactions: Record<string, string[]>;
@@ -96,6 +117,7 @@ export interface Chat {
 
 export interface Group {
   groupId: string;
+  userId?: string;
   name: string;
   username: string;
   usernameLowercase: string;
@@ -140,6 +162,7 @@ export interface GroupMessage {
   type: 'text' | 'image' | 'system';
   text: string;
   imageURL: string;
+  imageURLs?: string[];
   replyTo: MessageReplySnapshot | null;
   reactions: Record<string, string[]>;
   createdAt: number;
@@ -150,6 +173,7 @@ export interface GroupMessage {
 
 export interface Channel {
   channelId: string;
+  userId?: string;
   name: string;
   username: string;
   usernameLowercase: string;
@@ -177,6 +201,7 @@ export interface ChannelPost {
   type: 'text' | 'image';
   text: string;
   imageURL: string;
+  imageURLs?: string[];
   reactions: Record<string, string[]>;
   views: number;
   createdAt: number;
@@ -237,18 +262,47 @@ export interface SessionInfo {
   createdAt: number;
   lastActiveAt: number;
   isCurrent?: boolean;
+  isOnline?: boolean;
 }
 
 export interface ImageMetadata {
   imageId: string;
   ownerId: string;
-  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post';
+  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post' | 'story';
   url: string;
   thumbUrl: string;
   deleteUrl: string;
   sizeBytes: number;
   mimeType: string;
   createdAt: number;
+}
+
+export interface StoryViewerEntry {
+  uid: string;
+  user: UserPublic | null;
+  viewedAt: number;
+  liked?: boolean;
+}
+
+export interface StoryItem {
+  storyId: string;
+  authorId: string;
+  imageURL: string;
+  caption: string;
+  createdAt: number;
+  expiresAt: number;
+  viewsCount: number;
+  viewedByMe: boolean;
+  likesCount: number;
+  likedByMe: boolean;
+}
+
+export interface StoryFeedGroup {
+  authorId: string;
+  author: UserPublic;
+  stories: StoryItem[];
+  hasUnviewed: boolean;
+  latestAt: number;
 }
 
 export interface VirtualNumberRecord {

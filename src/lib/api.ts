@@ -307,7 +307,7 @@ export function useResolvedAssetUrl(url: string): string {
 
 export function uploadImageWithProgress(
   file: File,
-  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post',
+  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post' | 'story',
   onProgress?: (percent: number) => void
 ): Promise<UploadedImageResult> {
   const validationError = validateImageFile(file);
@@ -385,7 +385,7 @@ export function uploadImageWithProgress(
 export function formatRelativeTime(ts: number): string {
   if (!ts) return '';
   const diff = Date.now() - ts;
-  if (diff < 45_000) return 'Just now';
+  if (diff < 60_000) return 'Just now';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   const d = new Date(ts);
   const now = new Date();
@@ -402,4 +402,17 @@ export function formatRelativeTime(ts: number): string {
 
 export function formatMessageTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function getMessageGapClass(
+  prevCreatedAt: number | null | undefined,
+  currCreatedAt: number,
+  sameSender: boolean
+): string {
+  if (!prevCreatedAt) return 'mt-0';
+  const diffMs = Math.max(0, currCreatedAt - prevCreatedAt);
+  if (diffMs >= 5 * 60 * 1000) return 'mt-4';
+  if (sameSender) return 'mt-0.5';
+  if (diffMs <= 2 * 60 * 1000) return 'mt-1';
+  return 'mt-1.5';
 }

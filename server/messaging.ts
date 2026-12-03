@@ -46,6 +46,7 @@ export async function sendPrivateMessageCore(
     type?: string;
     text?: string;
     imageURL?: string;
+    imageURLs?: string[];
     replyToId?: string | null;
     forwardedFrom?: { name?: string; username?: string } | null;
   },
@@ -80,7 +81,15 @@ export async function sendPrivateMessageCore(
 
   const type = params.type === 'image' ? 'image' : 'text';
   const text = String(params.text || '').trim();
-  const imageURL = String(params.imageURL || '').trim();
+  const singleImageUrl = String(params.imageURL || '').trim();
+  const normalizedImages =
+    type === 'image'
+      ? (Array.isArray(params.imageURLs) && params.imageURLs.length > 0
+          ? params.imageURLs.map((u) => String(u || '').trim()).filter(Boolean)
+          : singleImageUrl
+            ? [singleImageUrl]
+            : [])
+      : [];
   const replyToId = params.replyToId ? String(params.replyToId) : null;
   const forwardedFrom = params.forwardedFrom || null;
 
@@ -88,8 +97,8 @@ export async function sendPrivateMessageCore(
     return { ok: false, status: 400, error: 'Message text must be between 1 and 4000 characters.' };
   }
   if (type === 'image') {
-    if (!imageURL || !isTrustedHostedImageUrl(imageURL)) {
-      return { ok: false, status: 400, error: 'Images must be uploaded through ChatBoat hosting.' };
+    if (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl)) {
+      return { ok: false, status: 400, error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' };
     }
     if (text.length > 1000) {
       return { ok: false, status: 400, error: 'Image caption cannot exceed 1000 characters.' };
@@ -101,12 +110,13 @@ export async function sendPrivateMessageCore(
     const targetMsg = (db.messages[chatId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
     if (targetMsg) {
       const sender = db.users[targetMsg.senderId];
+      const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
       replySnapshot = {
         messageId: targetMsg.messageId,
         senderId: targetMsg.senderId,
         senderName: sender?.displayName || 'User',
         type: targetMsg.type,
-        text: targetMsg.type === 'image' && !targetMsg.text ? 'Photo' : targetMsg.text.slice(0, 140),
+        text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
       };
     }
   }
@@ -118,7 +128,8 @@ export async function sendPrivateMessageCore(
     senderId: uid,
     type,
     text,
-    imageURL: type === 'image' ? imageURL : '',
+    imageURL: type === 'image' ? normalizedImages[0] : '',
+    imageURLs: type === 'image' ? normalizedImages : [],
     replyTo: replySnapshot,
     forwardedFrom:
       forwardedFrom && typeof forwardedFrom.name === 'string'
@@ -135,7 +146,8 @@ export async function sendPrivateMessageCore(
   if (!db.messages[chatId]) db.messages[chatId] = [];
   db.messages[chatId].push(msg);
 
-  chat.lastMessage = type === 'image' ? (text ? `Photo: ${text}` : 'Photo') : text.slice(0, 120);
+  const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+  chat.lastMessage = type === 'image' ? (text ? `${photoLabel}: ${text}` : photoLabel) : text.slice(0, 120);
   chat.lastMessageType = type;
   chat.lastMessageSenderId = uid;
   chat.lastMessageAt = now;
@@ -168,6 +180,7 @@ export async function sendGroupMessageCore(
     type?: string;
     text?: string;
     imageURL?: string;
+    imageURLs?: string[];
     replyToId?: string | null;
   },
   callbacks: {
@@ -192,14 +205,22 @@ export async function sendGroupMessageCore(
 
   const type = params.type === 'image' ? 'image' : 'text';
   const text = String(params.text || '').trim();
-  const imageURL = String(params.imageURL || '').trim();
+  const singleImageUrl = String(params.imageURL || '').trim();
+  const normalizedImages =
+    type === 'image'
+      ? (Array.isArray(params.imageURLs) && params.imageURLs.length > 0
+          ? params.imageURLs.map((u) => String(u || '').trim()).filter(Boolean)
+          : singleImageUrl
+            ? [singleImageUrl]
+            : [])
+      : [];
   const replyToId = params.replyToId ? String(params.replyToId) : null;
 
   if (type === 'text' && (!text || text.length > 4000)) {
     return { ok: false, status: 400, error: 'Message text must be 1–4000 characters.' };
   }
-  if (type === 'image' && (!imageURL || !isTrustedHostedImageUrl(imageURL))) {
-    return { ok: false, status: 400, error: 'Images must be uploaded through ChatBoat hosting.' };
+  if (type === 'image' && (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl))) {
+    return { ok: false, status: 400, error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' };
   }
 
   let replySnapshot = null;
@@ -207,12 +228,13 @@ export async function sendGroupMessageCore(
     const targetMsg = (db.groupMessages[groupId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
     if (targetMsg) {
       const sender = db.users[targetMsg.senderId];
+      const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
       replySnapshot = {
         messageId: targetMsg.messageId,
         senderId: targetMsg.senderId,
         senderName: sender?.displayName || 'Member',
         type: targetMsg.type === 'image' ? ('image' as const) : ('text' as const),
-        text: targetMsg.type === 'image' && !targetMsg.text ? 'Photo' : targetMsg.text.slice(0, 140),
+        text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
       };
     }
   }
@@ -224,7 +246,8 @@ export async function sendGroupMessageCore(
     senderId: uid,
     type,
     text,
-    imageURL: type === 'image' ? imageURL : '',
+    imageURL: type === 'image' ? normalizedImages[0] : '',
+    imageURLs: type === 'image' ? normalizedImages : [],
     replyTo: replySnapshot,
     reactions: {},
     createdAt: now,
@@ -235,7 +258,8 @@ export async function sendGroupMessageCore(
   if (!db.groupMessages[groupId]) db.groupMessages[groupId] = [];
   db.groupMessages[groupId].push(msg);
 
-  group.lastMessage = `${senderUser.displayName}: ${type === 'image' ? 'Photo' : text.slice(0, 80)}`;
+  const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+  group.lastMessage = `${senderUser.displayName}: ${type === 'image' ? photoLabel : text.slice(0, 80)}`;
   group.lastMessageAt = now;
   group.updatedAt = now;
 
@@ -247,7 +271,7 @@ export async function sendGroupMessageCore(
         recipientId: m.uid,
         type: 'group_message',
         title: group.name,
-        body: `${senderUser.displayName}: ${type === 'image' ? 'Sent a photo' : text.slice(0, 90)}`,
+        body: `${senderUser.displayName}: ${type === 'image' ? (normalizedImages.length > 1 ? `Sent ${normalizedImages.length} photos` : 'Sent a photo') : text.slice(0, 90)}`,
         senderId: uid,
         referenceId: groupId,
         referenceType: 'group',

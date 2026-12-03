@@ -2,14 +2,17 @@ import React, { useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { ArrowLeft, Camera, Globe, Link2, Loader2, Lock, Users } from 'lucide-react';
 import { apiFetch, uploadImageWithProgress } from '../lib/api';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Group } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 
 export function CreateGroupPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const outletCtx = useOutletContext<{ refreshSidebar?: () => void } | null>();
+  const minUsernameLength = user?.isOwner ? 4 : 6;
 
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
@@ -165,7 +168,7 @@ export function CreateGroupPage() {
                 <input
                   type="text"
                   required
-                  minLength={4}
+                  minLength={minUsernameLength}
                   maxLength={24}
                   value={username}
                   onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
@@ -173,7 +176,9 @@ export function CreateGroupPage() {
                   className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
                 />
               </div>
-              <p className="mt-1 text-xs text-slate-500">4–24 characters using only letters, numbers, and underscores (_).</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {minUsernameLength}–24 characters using only letters, numbers, and underscores (_).
+              </p>
             </div>
           ) : (
             <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 flex items-start gap-3">

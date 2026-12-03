@@ -70,7 +70,7 @@ export function AdminChannelsPage() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search channels by @username or name..."
+            placeholder="Search channels by @username, name, or ID..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
           />
         </div>
@@ -91,7 +91,7 @@ export function AdminChannelsPage() {
                 key={ch.channelId}
                 className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3"
               >
-                <Link to={`/channels/${ch.channelId}`} className="flex items-center gap-3 min-w-0">
+                <Link to={`/channels/${ch.channelId}/info`} className="flex items-center gap-3 min-w-0">
                   <Avatar src={ch.photoURL} name={ch.name} size="sm" />
                   <div className="min-w-0 flex-1">
                     <EntityName
@@ -105,6 +105,7 @@ export function AdminChannelsPage() {
                   </div>
                 </Link>
                 <div className="text-xs text-slate-500 space-y-0.5 break-words">
+                  {ch.userId && <p className="font-mono text-[11px] tabular-nums">ID: {ch.userId}</p>}
                   <p>Owner: @{ch.owner?.username || ch.ownerId}</p>
                   <p className="tabular-nums">
                     {ch.subscriberCount} subscribers · {ch.isBanned ? 'BANNED' : 'Active'}
@@ -172,7 +173,7 @@ export function AdminChannelsPage() {
                 channels.map((ch) => (
                   <tr key={ch.channelId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">
-                      <Link to={`/channels/${ch.channelId}`} className="flex items-center gap-3">
+                      <Link to={`/channels/${ch.channelId}/info`} className="flex items-center gap-3">
                         <Avatar src={ch.photoURL} name={ch.name} size="sm" />
                         <div>
                           <EntityName
@@ -187,6 +188,7 @@ export function AdminChannelsPage() {
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-500">
+                      {ch.userId && <p className="font-mono text-[11px] tabular-nums">ID: {ch.userId}</p>}
                       <p>Owner: @{ch.owner?.username || ch.ownerId}</p>
                       <p className="tabular-nums">
                         {ch.subscriberCount} subscribers · {ch.isBanned ? 'BANNED' : 'Active'}

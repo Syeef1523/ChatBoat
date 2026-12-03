@@ -19,6 +19,7 @@ import { GroupInfoPage } from './pages/GroupInfoPage';
 import { GroupChatPage } from './pages/GroupChatPage';
 import { CreateChannelPage } from './pages/CreateChannelPage';
 import { ChannelPage } from './pages/ChannelPage';
+import { ChannelInfoPage } from './pages/ChannelInfoPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AdminUsersPage } from './pages/AdminUsersPage';
@@ -43,6 +44,13 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   if (loading) return <LoadingScreen />;
   if (!user) return <Navigate to="/login" replace />;
   return <>{children}</>;
+}
+
+function SearchRouteElement() {
+  const { user, loading } = useAuth();
+  if (loading) return <LoadingScreen />;
+  if (user) return <Navigate to="/app?search=1" replace />;
+  return <GlobalSearchPage />;
 }
 
 function PublicOrAppShell() {
@@ -97,10 +105,15 @@ export default function App() {
 
               {/* Shareable Public Routes (renders AppShell when authenticated, clean header when guest) */}
               <Route element={<PublicOrAppShell />}>
-                <Route path="/search" element={<GlobalSearchPage />} />
+                <Route path="/search" element={<SearchRouteElement />} />
                 <Route path="/u/:username" element={<UserProfilePage />} />
+                <Route path="/b/:username" element={<UserProfilePage />} />
                 <Route path="/users/:uid" element={<UserProfilePage />} />
                 <Route path="/c/:username" element={<ChannelPage />} />
+                <Route path="/c/:username/info" element={<ChannelInfoPage />} />
+                <Route path="/channels/:channelId/info" element={<ChannelInfoPage />} />
+                <Route path="/g/:username" element={<GroupInfoPage />} />
+                <Route path="/groups/:groupId/info" element={<GroupInfoPage />} />
               </Route>
 
               {/* Authenticated App Workspace */}
@@ -116,8 +129,6 @@ export default function App() {
                 <Route path="/groups/new" element={<CreateGroupPage />} />
                 <Route path="/groups/join/:inviteCode" element={<GroupInfoPage />} />
                 <Route path="/groups/:groupId" element={<GroupChatPage />} />
-                <Route path="/groups/:groupId/info" element={<GroupInfoPage />} />
-                <Route path="/g/:username" element={<GroupInfoPage />} />
                 <Route path="/channels/new" element={<CreateChannelPage />} />
                 <Route path="/channels/:channelId" element={<ChannelPage />} />
                 <Route path="/notifications" element={<Navigate to="/app" replace />} />

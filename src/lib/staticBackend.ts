@@ -102,7 +102,7 @@ export async function handleStaticApiRequest<T = unknown>(
 
 export async function handleStaticImageUpload(
   file: File,
-  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post',
+  context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post' | 'story',
   token = '',
   onProgress?: (percent: number) => void
 ): Promise<{ imageId: string; url: string; thumbUrl: string; width: number | null; height: number | null }> {

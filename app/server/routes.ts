@@ -1,0 +1,4552 @@
+import { Router, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import multer from 'multer';
+import {
+  addNotification,
+  CB_NOTIFICATIONS_BOT_UID,
+  db,
+  defaultNotificationPrefs,
+  defaultPrivacyPrefs,
+  deliverOfficialBotMessage,
+  ensureNotificationBotChat,
+  ensureUserIdentityMigrations,
+  generateId,
+  generateSixDigitOtp,
+  generateUniqueEightDigitUserId,
+  generateUniqueTenDigitEntityId,
+  getActiveStoriesForUser,
+  hashPassword,
+  IS_SERVERLESS,
+  isUserBlockedEitherWay,
+  isUserEffectivelyOnline,
+  isValidEntityUsername,
+  isValidOwnerUsername,
+  isValidUsernameForUser,
+  OWNER_EMAIL,
+  persistDb,
+  PRESENCE_ONLINE_TTL_MS,
+  pruneAllExpiredStories,
+  recordAdminLog,
+  STORY_TTL_MS,
+  syncOwnerPrivilege,
+  toPrivateUser,
+  toPublicUser,
+  UPLOADS_DIR,
+  verifyPassword,
+  type StoredChannelPost,
+  type StoredStory,
+  type StoredUser,
+} from './store.ts';
+import {
+  checkRateLimit,
+  requireAuth,
+  requireOwner,
+  requireVerified,
+  type AuthenticatedRequest,
+} from './middleware.ts';
+import { broadcastPresence, disconnectUserSockets, emitToUser, emitToUsers, signSessionId } from './ws.ts';
+import { fetchRtdbUpload, pushRtdbUpload } from './rtdb.ts';
+import {
+  extractPhoneCandidatesForLogin,
+  formatUnknownLocalDigits,
+  OWNER_PHONE_FORMATTED,
+  OWNER_PHONE_NORMALIZED,
+  OWNER_USER_ID,
+  parsePhoneInput,
+  UNKNOWN_COUNTRY_CODE,
+} from '../src/lib/phone.ts';
+import type {
+  BuiltinCategoryKind,
+  Channel,
+  ChannelPost,
+  Chat,
+  ChatCategory,
+  Group,
+  GroupMember,
+  GroupMessage,
+  Message,
+  StoryFeedGroup,
+  StoryItem,
+  UnknownNumberOtpRecord,
+  VirtualNumberRecord,
+} from '../src/types/chatboat.ts';
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+const ALLOWED_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const mime = (file.mimetype || '').toLowerCase();
+    if (ALLOWED_IMAGE_MIMES.has(mime) || (!mime && ALLOWED_IMAGE_EXT_RE.test(file.originalname || ''))) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported image format. Please upload a JPEG, PNG, WebP, or GIF image.'));
+    }
+  },
+});
+
+function setSessionCookie(req: Request, res: Response, sessionId: string): void {
+  const signed = signSessionId(sessionId);
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const isHttps = req.secure || proto === 'https';
+  res.cookie('cb_session', signed, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isHttps,
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
+function isTrustedHostedImageUrl(url: string): boolean {
+  if (!url) return true;
+  return Object.values(db.imageMetadata).some((meta) => meta.url === url);
+}
+
+export function createApiRouter(): Router {
+  const router = Router();
+
+  function sendOfficialMessage(recipientUid: string, title: string, body: string) {
+    const delivered = deliverOfficialBotMessage(recipientUid, title, body);
+    if (delivered) {
+      emitToUser(recipientUid, 'chat:message', {
+        chatId: delivered.chatId,
+        message: delivered.message,
+        chat: delivered.chat,
+      });
+    }
+  }
+
+  function serializeChannelPost(post: StoredChannelPost, viewerUid?: string) {
+    const { viewedBy: _viewedBy, ...rest } = post;
+    return {
+      ...rest,
+      views: post.views || post.viewedBy?.length || 1,
+      author: db.users[post.authorId] ? toPublicUser(db.users[post.authorId], viewerUid) : null,
+    };
+  }
+
+  // Health & Public Stats
+  router.get('/health', (_req, res) => {
+    res.json({ ok: true, service: 'ChatBoat', serverless: IS_SERVERLESS, timestamp: Date.now() });
+  });
+
+  router.get('/stats/public', (_req, res) => {
+    const users = Object.values(db.users).filter((u) => !u.isBanned && !u.isBot);
+    const groups = Object.values(db.groups).filter((g) => !g.isBanned && !g.isPrivate);
+    const channels = Object.values(db.channels).filter((c) => !c.isBanned);
+    const msgCount =
+      Object.values(db.messages).reduce((sum, list) => sum + list.length, 0) +
+      Object.values(db.groupMessages).reduce((sum, list) => sum + list.length, 0) +
+      Object.values(db.channelPosts).reduce((sum, list) => sum + list.length, 0);
+
+    res.json({
+      usersCount: users.length,
+      publicGroupsCount: groups.length,
+      channelsCount: channels.length,
+      messagesCount: msgCount,
+      apkDownloadUrl: db.apkDownloadUrl || '',
+      featuredChannels: channels
+        .sort((a, b) => b.subscriberCount - a.subscriberCount)
+        .slice(0, 4),
+    });
+  });
+
+  // =========================================================================
+  // AUTHENTICATION & ACCOUNT MANAGEMENT
+  // =========================================================================
+
+  router.get('/users/check-username', (req: AuthenticatedRequest, res) => {
+    const username = String(req.query.username || '').trim();
+    const emailParam = String(req.query.email || '').trim().toLowerCase();
+    const allowOwnerRule = Boolean(req.user?.isOwner || (emailParam && emailParam === OWNER_EMAIL));
+
+    if (!isValidUsernameForUser(username, allowOwnerRule)) {
+      res.json({
+        valid: false,
+        available: false,
+        reason: allowOwnerRule
+          ? 'Owner username must be 4–32 characters using only letters, numbers, and underscores (_).'
+          : 'Username must be 6 characters using only letters, numbers, and underscores (_).',
+      });
+      return;
+    }
+    const lower = username.toLowerCase();
+    const ownerUid = db.usernameRegistry[lower];
+    const taken = Boolean(ownerUid && ownerUid !== req.user?.uid);
+    res.json({
+      valid: true,
+      available: !taken,
+      usernameLowercase: lower,
+      reason: taken ? 'This username is already taken.' : null,
+    });
+  });
+
+  function getOwnerUids(): string[] {
+    return Object.values(db.users)
+      .filter((u) => u.isOwner && !u.isBanned)
+      .map((u) => u.uid);
+  }
+
+  function findMatchingActiveOtp(
+    phoneNormalized: string,
+    otpCode: string,
+    purpose?: 'register' | 'settings'
+  ): UnknownNumberOtpRecord | null {
+    const cleanCode = String(otpCode || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) return null;
+    const now = Date.now();
+    const candidates = Object.values(db.unknownNumberOtps || {})
+      .filter(
+        (rec) =>
+          rec.phoneNormalized === phoneNormalized &&
+          !rec.used &&
+          rec.expiresAt > now &&
+          (!purpose || rec.purpose === purpose)
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    for (const rec of candidates) {
+      if (rec.code === cleanCode) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  router.post('/auth/request-phone-otp', async (req: AuthenticatedRequest, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`otp_req:${ip}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes.' });
+      return;
+    }
+
+    ensureUserIdentityMigrations();
+
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const purpose: 'register' | 'settings' = req.body?.purpose === 'settings' ? 'settings' : 'register';
+    const emailInput = String(req.body?.email || '').trim().toLowerCase();
+    const usernameInput = String(req.body?.username || '').trim().toLowerCase();
+    const displayNameInput = String(req.body?.displayName || '').trim();
+
+    if (purpose === 'settings' && !req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const parsed = parsePhoneInput(countryCode, phoneNumberRaw);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    if (!parsed.isUnknownCountry) {
+      res.json({ otpRequired: false, valid: true, formattedNumber: parsed.formatted });
+      return;
+    }
+
+    const isOwnerCaller =
+      Boolean(req.user?.isOwner) ||
+      (purpose === 'register' && emailInput === OWNER_EMAIL);
+
+    if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+      if (isOwnerCaller) {
+        res.json({
+          otpRequired: false,
+          ownerReserved: true,
+          formattedNumber: OWNER_PHONE_FORMATTED,
+        });
+        return;
+      }
+      res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+      return;
+    }
+
+    const existingOwnerUid = db.phoneRegistry[parsed.normalized];
+    if (existingOwnerUid && existingOwnerUid !== req.user?.uid) {
+      res.status(409).json({ error: 'This phone number is already associated with an account.' });
+      return;
+    }
+
+    if (purpose === 'register') {
+      if (emailInput && db.emailRegistry[emailInput]) {
+        res.status(409).json({ error: 'An account with this email address already exists.' });
+        return;
+      }
+      if (usernameInput && db.usernameRegistry[usernameInput]) {
+        res.status(409).json({ error: 'That username is already reserved. Please choose another.' });
+        return;
+      }
+    }
+
+    const vNum = db.virtualNumbers[parsed.normalized];
+    if (!vNum || vNum.status !== 'available') {
+      res.status(400).json({
+        error:
+          'This Unknown Country (+888) number is not valid or has already been used. Request an active +888 number from the ChatBoat Admin.',
+      });
+      return;
+    }
+
+    if (!checkRateLimit(`otp_num:${parsed.normalized}`, 6, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'OTP already requested recently for this number. Please wait a moment.' });
+      return;
+    }
+
+    const now = Date.now();
+    // Mark previous unused OTPs for same number + purpose as used/superseded
+    for (const old of Object.values(db.unknownNumberOtps)) {
+      if (old.phoneNormalized === parsed.normalized && old.purpose === purpose && !old.used) {
+        old.used = true;
+      }
+    }
+
+    const otpId = generateId('otp');
+    const code = generateSixDigitOtp();
+    const requesterParts: string[] = [];
+    if (req.user) {
+      requesterParts.push(`${req.user.displayName} (@${req.user.username})`);
+    } else {
+      if (displayNameInput) requesterParts.push(displayNameInput);
+      if (usernameInput) requesterParts.push(`@${usernameInput}`);
+      if (emailInput) requesterParts.push(emailInput);
+    }
+
+    const otpRecord: UnknownNumberOtpRecord = {
+      otpId,
+      code,
+      phoneNormalized: parsed.normalized,
+      formattedNumber: parsed.formatted,
+      purpose,
+      requestedByUid: req.user?.uid || null,
+      requestedByLabel: requesterParts.join(' · ') || 'New Account Registration',
+      createdAt: now,
+      expiresAt: now + 15 * 60 * 1000,
+      used: false,
+    };
+
+    db.unknownNumberOtps[otpId] = otpRecord;
+    await persistDb();
+
+    const ownerUids = getOwnerUids();
+    if (ownerUids.length > 0) {
+      emitToUsers(ownerUids, 'admin:otp', { otp: otpRecord });
+    }
+
+    res.json({
+      otpRequired: true,
+      otpSent: true,
+      formattedNumber: parsed.formatted,
+      expiresInMinutes: 15,
+      message: 'A 6-digit OTP has been sent to the ChatBoat Admin Panel. Ask the admin for your verification code.',
+    });
+  });
+
+  router.post('/auth/register', async (req: AuthenticatedRequest, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`reg:${ip}`, 15, 60 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many registration attempts. Please try again later.' });
+      return;
+    }
+
+    ensureUserIdentityMigrations();
+
+    const displayName = String(req.body?.displayName || '').trim();
+    const email = String(req.body?.email || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+    const confirmPassword = String(req.body?.confirmPassword || '');
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const otpCode = String(req.body?.otpCode || '').trim();
+
+    if (displayName.length < 2 || displayName.length > 64) {
+      res.status(400).json({ error: 'Display name must be between 2 and 64 characters.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const emailLowercase = email.toLowerCase();
+    const usernameLowercase = username.toLowerCase();
+    const isOwnerEmail = emailLowercase === OWNER_EMAIL;
+
+    if (!isValidUsernameForUser(username, isOwnerEmail)) {
+      res.status(400).json({
+        error: isOwnerEmail
+          ? 'Owner username must be 4–32 characters using only letters, numbers, and underscores (_).'
+          : 'Username must be 6 characters using only letters, numbers, and underscores (_).',
+      });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Passwords do not match.' });
+      return;
+    }
+
+    if (db.emailRegistry[emailLowercase]) {
+      res.status(409).json({ error: 'An account with this email address already exists.' });
+      return;
+    }
+    if (db.usernameRegistry[usernameLowercase]) {
+      res.status(409).json({ error: 'That username is already reserved. Please choose another.' });
+      return;
+    }
+
+    // Phone number validation & Unknown Country (+888) OTP verification
+    let finalCountryCode = '';
+    let finalPhoneFormatted = '';
+    let finalPhoneNormalized = '';
+    let matchedOtp: UnknownNumberOtpRecord | null = null;
+    let matchedVirtualNumber: VirtualNumberRecord | null = null;
+
+    if (phoneNumberRaw || countryCode) {
+      const parsedPhone = parsePhoneInput(countryCode || '+880', phoneNumberRaw);
+      if (!parsedPhone.ok) {
+        res.status(400).json({ error: parsedPhone.error });
+        return;
+      }
+
+      if (db.phoneRegistry[parsedPhone.normalized]) {
+        res.status(409).json({ error: 'An account with this phone number already exists.' });
+        return;
+      }
+
+      if (parsedPhone.isUnknownCountry) {
+        if (parsedPhone.normalized === OWNER_PHONE_NORMALIZED) {
+          if (!isOwnerEmail) {
+            res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+            return;
+          }
+        } else {
+          const vNum = db.virtualNumbers[parsedPhone.normalized];
+          if (!vNum || vNum.status !== 'available') {
+            res.status(400).json({
+              error:
+                'This Unknown Country (+888) number is not valid or has already been used. Ask the admin to issue a +888 number.',
+            });
+            return;
+          }
+
+          if (!checkRateLimit(`otp_try:${parsedPhone.normalized}`, 10, 15 * 60 * 1000)) {
+            res.status(429).json({ error: 'Too many invalid OTP attempts. Please request a new OTP.' });
+            return;
+          }
+
+          matchedOtp = findMatchingActiveOtp(parsedPhone.normalized, otpCode, 'register');
+          if (!matchedOtp) {
+            res.status(400).json({
+              error: 'Invalid or expired 6-digit OTP. Request a fresh OTP and get the code from the Admin Panel.',
+              code: 'OTP_INVALID',
+            });
+            return;
+          }
+          matchedVirtualNumber = vNum;
+        }
+      }
+
+      finalCountryCode = parsedPhone.countryCode;
+      finalPhoneFormatted = parsedPhone.formatted;
+      finalPhoneNormalized = parsedPhone.normalized;
+    } else if (isOwnerEmail && !db.phoneRegistry[OWNER_PHONE_NORMALIZED]) {
+      finalCountryCode = UNKNOWN_COUNTRY_CODE;
+      finalPhoneFormatted = OWNER_PHONE_FORMATTED;
+      finalPhoneNormalized = OWNER_PHONE_NORMALIZED;
+    } else {
+      res.status(400).json({ error: 'Please enter a valid phone number.' });
+      return;
+    }
+
+    const uid = generateId('usr');
+    const assignedUserId = isOwnerEmail ? OWNER_USER_ID : generateUniqueEightDigitUserId();
+    const now = Date.now();
+    const newUser: StoredUser = {
+      uid,
+      userId: assignedUserId,
+      displayName,
+      username: usernameLowercase,
+      usernameLowercase,
+      email,
+      emailLowercase,
+      phoneCountryCode: finalCountryCode,
+      phoneNumber: finalPhoneFormatted,
+      phoneNormalized: finalPhoneNormalized,
+      passwordHash: hashPassword(password),
+      emailVerified: true,
+      profileSetupComplete: false,
+      photoURL: '',
+      bio: '',
+      isVerified: false,
+      isOfficial: false,
+      isBanned: false,
+      isOwner: false,
+      isOnline: true,
+      lastSeen: now,
+      themePreference: 'system',
+      language: 'en',
+      notificationPrefs: defaultNotificationPrefs(),
+      privacyPrefs: defaultPrivacyPrefs(),
+      chatCategories: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Reserve email, username, userId, and phone atomically in registries
+    db.users[uid] = newUser;
+    db.usernameRegistry[usernameLowercase] = uid;
+    db.emailRegistry[emailLowercase] = uid;
+    db.userIdRegistry[assignedUserId] = uid;
+    if (finalPhoneNormalized) {
+      db.phoneRegistry[finalPhoneNormalized] = uid;
+    }
+
+    if (matchedOtp) {
+      matchedOtp.used = true;
+    }
+    if (matchedVirtualNumber) {
+      matchedVirtualNumber.status = 'used';
+      matchedVirtualNumber.assignedToUid = uid;
+      matchedVirtualNumber.assignedUsername = usernameLowercase;
+      matchedVirtualNumber.assignedAt = now;
+    }
+
+    const elevated = syncOwnerPrivilege(newUser);
+
+    const sessionId = generateId('sess');
+    db.sessions[sessionId] = {
+      sessionId,
+      uid,
+      userAgent: String(req.headers['user-agent'] || 'Web Browser').slice(0, 140),
+      ip: String(req.ip || '127.0.0.1'),
+      createdAt: now,
+      lastActiveAt: now,
+      isOnline: true,
+    };
+
+    ensureNotificationBotChat(newUser.uid);
+    sendOfficialMessage(
+      newUser.uid,
+      'Welcome to ChatBoat',
+      `Your account @${newUser.username} (ID: ${newUser.userId}) is ready. Official security alerts and system notices will appear in this chat.`
+    );
+
+    if (elevated) {
+      recordAdminLog({
+        actorId: newUser.uid,
+        actorUsername: newUser.username,
+        action: 'OWNER_BOOTSTRAP',
+        targetType: 'user',
+        targetId: newUser.uid,
+        targetLabel: `@${newUser.username}`,
+        details: `Server bootstrapped owner privileges for ${OWNER_EMAIL}`,
+      });
+      sendOfficialMessage(
+        newUser.uid,
+        'Owner Privileges Activated',
+        `Owner administration access has been enabled for ${OWNER_EMAIL}.`
+      );
+    }
+
+    await persistDb();
+    setSessionCookie(req, res, sessionId);
+
+    res.status(201).json({
+      user: toPrivateUser(newUser),
+      sessionToken: signSessionId(sessionId),
+    });
+  });
+
+  router.post('/auth/login', async (req: AuthenticatedRequest, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`login:${ip}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    ensureUserIdentityMigrations();
+
+    const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
+    const identifier = rawIdentifier.toLowerCase();
+    const cleanUsernameIdentifier = identifier.replace(/^@+/, '');
+    const password = String(req.body?.password || '');
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Email, username, or phone number and password are required.' });
+      return;
+    }
+
+    let uid = db.emailRegistry[identifier] || db.usernameRegistry[cleanUsernameIdentifier];
+    if (!uid) {
+      const phoneCandidates = extractPhoneCandidatesForLogin(rawIdentifier);
+      for (const cand of phoneCandidates) {
+        if (db.phoneRegistry[cand]) {
+          uid = db.phoneRegistry[cand];
+          break;
+        }
+      }
+    }
+    const user = uid ? db.users[uid] : undefined;
+
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid credentials. Please check your email/username/phone and password.' });
+      return;
+    }
+
+    if (user.isBanned) {
+      res.status(403).json({
+        error: 'This account has been suspended by the ChatBoat administration.',
+        code: 'ACCOUNT_BANNED',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    user.emailVerified = true;
+    user.isOnline = true;
+    user.lastSeen = now;
+    syncOwnerPrivilege(user);
+
+    const sessionId = generateId('sess');
+    db.sessions[sessionId] = {
+      sessionId,
+      uid: user.uid,
+      userAgent: String(req.headers['user-agent'] || 'Web Browser').slice(0, 140),
+      ip: String(req.ip || '127.0.0.1'),
+      createdAt: now,
+      lastActiveAt: now,
+      isOnline: true,
+    };
+
+    await persistDb();
+    setSessionCookie(req, res, sessionId);
+
+    res.json({ user: toPrivateUser(user), sessionToken: signSessionId(sessionId) });
+  });
+
+  router.post('/auth/logout', async (req: AuthenticatedRequest, res) => {
+    if (req.sessionId && db.sessions[req.sessionId]) {
+      delete db.sessions[req.sessionId];
+    }
+    if (req.user) {
+      const now = Date.now();
+      const hasActiveOtherSession = Object.values(db.sessions).some(
+        (s) =>
+          s.uid === req.user!.uid &&
+          s.isOnline === true &&
+          now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+      );
+      if (!hasActiveOtherSession) {
+        req.user.isOnline = false;
+        req.user.lastSeen = now;
+        broadcastPresence(req.user.uid, false, now);
+      }
+    }
+    await persistDb();
+    res.clearCookie('cb_session', { path: '/' });
+    res.json({ ok: true });
+  });
+
+  router.post('/users/me/presence', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const online = req.body?.online !== false;
+    const now = Date.now();
+    const wasOnline = isUserEffectivelyOnline(user, now);
+
+    if (req.sessionId && db.sessions[req.sessionId]) {
+      db.sessions[req.sessionId].isOnline = online;
+      if (online) {
+        db.sessions[req.sessionId].lastActiveAt = now;
+      }
+    }
+
+    const hasActiveOtherSession = Object.values(db.sessions).some(
+      (s) =>
+        s.sessionId !== req.sessionId &&
+        s.uid === user.uid &&
+        s.isOnline === true &&
+        now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+    );
+
+    const nextOnline = online || hasActiveOtherSession;
+    if (online) {
+      user.isOnline = true;
+      user.lastSeen = now;
+    } else if (!hasActiveOtherSession) {
+      user.isOnline = false;
+      user.lastSeen = now;
+    }
+
+    await persistDb();
+    if (wasOnline !== nextOnline) {
+      broadcastPresence(user.uid, nextOnline, user.lastSeen);
+    }
+
+    res.json({
+      ok: true,
+      isOnline: nextOnline,
+      lastSeen: user.lastSeen,
+    });
+  });
+
+  router.get('/auth/me', (req: AuthenticatedRequest, res) => {
+    if (!req.user) {
+      res.status(401).json({ user: null });
+      return;
+    }
+    res.json({
+      user: toPrivateUser(req.user),
+      sessionToken: req.sessionId ? signSessionId(req.sessionId) : undefined,
+    });
+  });
+
+  router.post('/auth/change-password', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (!verifyPassword(currentPassword, req.user!.passwordHash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    req.user!.passwordHash = hashPassword(newPassword);
+    req.user!.updatedAt = Date.now();
+    sendOfficialMessage(
+      req.user!.uid,
+      'Security Alert: Password Changed',
+      'Your ChatBoat account password was just changed. If this was not you, terminate unrecognized sessions from Settings immediately.'
+    );
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.post('/auth/change-email', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const newEmail = String(req.body?.newEmail || '').trim();
+    const currentPassword = String(req.body?.currentPassword || '');
+
+    if (!verifyPassword(currentPassword, req.user!.passwordHash)) {
+      res.status(400).json({ error: 'Password verification failed.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const lower = newEmail.toLowerCase();
+    if (lower === req.user!.emailLowercase) {
+      res.status(400).json({ error: 'This is already your current email address.' });
+      return;
+    }
+    if (db.emailRegistry[lower]) {
+      res.status(409).json({ error: 'That email address is already associated with an account.' });
+      return;
+    }
+
+    delete db.emailRegistry[req.user!.emailLowercase];
+    req.user!.email = lower;
+    req.user!.emailLowercase = lower;
+    req.user!.emailVerified = true;
+    req.user!.isOwner = lower === OWNER_EMAIL;
+    req.user!.updatedAt = Date.now();
+    db.emailRegistry[lower] = req.user!.uid;
+
+    sendOfficialMessage(
+      req.user!.uid,
+      'Security Alert: Email Updated',
+      `Your primary ChatBoat email address was changed to ${lower}.`
+    );
+
+    await persistDb();
+    res.json({ ok: true, user: toPrivateUser(req.user!) });
+  });
+
+  router.get('/auth/sessions', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const list = Object.values(db.sessions)
+      .filter((s) => s.uid === req.user!.uid)
+      .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+      .map((s) => ({ ...s, isCurrent: s.sessionId === req.sessionId }));
+    res.json({ sessions: list });
+  });
+
+  router.delete('/auth/sessions/:sessionId', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const targetId = String(req.params.sessionId || '');
+    const sess = db.sessions[targetId];
+    if (!sess || sess.uid !== req.user!.uid) {
+      res.status(404).json({ error: 'Session not found.' });
+      return;
+    }
+    delete db.sessions[targetId];
+    const now = Date.now();
+    const hasActiveOtherSession = Object.values(db.sessions).some(
+      (s) =>
+        s.uid === req.user!.uid &&
+        s.isOnline === true &&
+        now - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+    );
+    if (!hasActiveOtherSession) {
+      req.user!.isOnline = false;
+      req.user!.lastSeen = now;
+      broadcastPresence(req.user!.uid, false, now);
+    }
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.delete('/auth/account', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const password = String(req.body?.password || '');
+    if (!verifyPassword(password, req.user!.passwordHash)) {
+      res.status(400).json({ error: 'Incorrect password.' });
+      return;
+    }
+    const uid = req.user!.uid;
+    delete db.usernameRegistry[req.user!.usernameLowercase];
+    delete db.emailRegistry[req.user!.emailLowercase];
+    if (req.user!.userId && db.userIdRegistry[req.user!.userId] === uid) {
+      delete db.userIdRegistry[req.user!.userId];
+    }
+    if (req.user!.phoneNormalized && db.phoneRegistry[req.user!.phoneNormalized] === uid) {
+      delete db.phoneRegistry[req.user!.phoneNormalized];
+    }
+    for (const [sid, sess] of Object.entries(db.sessions)) {
+      if (sess.uid === uid) delete db.sessions[sid];
+    }
+    delete db.notifications[uid];
+    delete db.userBlocks[uid];
+    delete db.users[uid];
+    await persistDb();
+    res.clearCookie('cb_session', { path: '/' });
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // SECURE SERVER-SIDE IMAGE UPLOAD PROXY (IMGBB + LOCAL PERSISTENT FALLBACK)
+  // =========================================================================
+
+  const EXT_BY_MIME: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  };
+
+  const MIME_BY_EXT: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+  };
+
+  router.get('/uploads/:filename', async (req, res) => {
+    const filename = String(req.params.filename || '');
+    const match = /^([a-zA-Z0-9_-]+)\.(jpg|jpeg|png|webp|gif)$/.exec(filename);
+    if (!match) {
+      res.status(400).json({ error: 'Invalid upload filename.' });
+      return;
+    }
+    const imageId = match[1];
+    const ext = match[2].toLowerCase();
+    const resolved = path.resolve(UPLOADS_DIR, filename);
+    const uploadsRoot = path.resolve(UPLOADS_DIR) + path.sep;
+    if (!resolved.startsWith(uploadsRoot)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+
+    if (fs.existsSync(resolved)) {
+      res.setHeader('Content-Type', MIME_BY_EXT[ext] || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      }
+      res.sendFile(resolved);
+      return;
+    }
+
+    const remote = await fetchRtdbUpload(imageId);
+    if (!remote) {
+      res.status(404).json({ error: 'Uploaded image not found.' });
+      return;
+    }
+
+    const buf = Buffer.from(remote.base64, 'base64');
+    try {
+      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+      await fs.promises.writeFile(resolved, buf);
+    } catch {
+      // local cache best-effort
+    }
+    res.setHeader('Content-Type', remote.mimeType || MIME_BY_EXT[ext] || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    }
+    res.send(buf);
+  });
+
+  router.post('/upload/image', requireVerified, (req: AuthenticatedRequest, res) => {
+    if (!checkRateLimit(`img:${req.user!.uid}`, 30, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Image upload rate limit exceeded. Please wait a few minutes.' });
+      return;
+    }
+
+    upload.single('image')(req, res, async (err) => {
+      if (err) {
+        res.status(400).json({ error: err.message || 'Image validation failed.' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'No image file provided.' });
+        return;
+      }
+
+      const context = String(req.body?.context || 'chat') as
+        | 'avatar'
+        | 'group'
+        | 'channel'
+        | 'chat'
+        | 'group_chat'
+        | 'channel_post'
+        | 'story';
+      const validContexts = new Set(['avatar', 'group', 'channel', 'chat', 'group_chat', 'channel_post', 'story']);
+      if (!validContexts.has(context)) {
+        res.status(400).json({ error: 'Invalid image context.' });
+        return;
+      }
+
+      const apiKey = process.env.IMGBB_API_KEY || '83e7cc7a0214a7c3af1c30917f45a7a7';
+      const imageId = generateId('img');
+      const mime = (req.file.mimetype || 'image/jpeg').toLowerCase();
+
+      let url = '';
+      let thumbUrl = '';
+      let deleteUrl = '';
+      let width: number | null = null;
+      let height: number | null = null;
+
+      try {
+        const base64 = req.file.buffer.toString('base64');
+        const form = new URLSearchParams();
+        form.append('image', base64);
+        form.append('name', `chatboat_${context}_${Date.now()}`);
+
+        const imgbbRes = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            ...(typeof window === 'undefined' ? { 'User-Agent': 'ChatBoat/1.0' } : {}),
+          },
+          body: form.toString(),
+          signal: AbortSignal.timeout(10000),
+        });
+
+        const payload = (await imgbbRes.json()) as {
+          success?: boolean;
+          data?: {
+            url?: string;
+            display_url?: string;
+            thumb?: { url?: string };
+            delete_url?: string;
+            width?: number;
+            height?: number;
+          };
+          error?: { message?: string };
+        };
+
+        if (imgbbRes.ok && payload.success && payload.data?.url) {
+          url = payload.data.display_url || payload.data.url;
+          thumbUrl = payload.data.thumb?.url || url;
+          deleteUrl = payload.data.delete_url || '';
+          width = payload.data.width || null;
+          height = payload.data.height || null;
+        }
+      } catch {
+        // ImgBB unavailable/blocked — fall back to local persistent storage
+      }
+
+      if (!url) {
+        try {
+          const extFromName = path.extname(req.file.originalname || '').replace('.', '').toLowerCase();
+          const ext = EXT_BY_MIME[mime] || (MIME_BY_EXT[extFromName] ? extFromName : 'jpg');
+          const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : MIME_BY_EXT[ext] || 'image/jpeg';
+          const filename = `${imageId}.${ext}`;
+          try {
+            await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+            await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), req.file.buffer);
+          } catch {
+            // /tmp write best-effort in serverless runtimes
+          }
+          const rtdbUploadStatus = await pushRtdbUpload(imageId, {
+            ext,
+            mimeType: normalizedMime,
+            base64: req.file.buffer.toString('base64'),
+            sizeBytes: req.file.size,
+            createdAt: Date.now(),
+          });
+          if (IS_SERVERLESS && rtdbUploadStatus !== 'ok') {
+            res.status(502).json({ error: 'Could not persist uploaded image to cloud storage. Please retry.' });
+            return;
+          }
+          url = `/api/uploads/${filename}`;
+          thumbUrl = url;
+        } catch (fsErr) {
+          console.error('Local/RTDB image fallback write failed:', fsErr);
+          res.status(502).json({ error: 'Could not save uploaded image. Please retry.' });
+          return;
+        }
+      }
+
+      db.imageMetadata[imageId] = {
+        imageId,
+        ownerId: req.user!.uid,
+        context,
+        url,
+        thumbUrl,
+        deleteUrl,
+        sizeBytes: req.file.size,
+        mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
+        createdAt: Date.now(),
+      };
+
+      await persistDb();
+
+      res.status(201).json({
+        imageId,
+        url,
+        thumbUrl,
+        width,
+        height,
+      });
+    });
+  });
+
+  // =========================================================================
+  // USER PROFILES & BLOCKING
+  // =========================================================================
+
+  router.patch('/users/me', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const {
+      displayName,
+      username,
+      bio,
+      photoURL,
+      profileSetupComplete,
+      themePreference,
+      language,
+      notificationPrefs,
+      privacyPrefs,
+      chatCategories,
+    } = req.body || {};
+
+    if (username !== undefined) {
+      const cleanUsername = String(username).trim();
+      const lower = cleanUsername.toLowerCase();
+      if (lower !== user.usernameLowercase) {
+        if (!user.isOwner) {
+          res.status(403).json({ error: 'Only the platform owner can set a custom username (4–32 characters using letters, numbers, and underscores).' });
+          return;
+        }
+        if (!isValidOwnerUsername(cleanUsername)) {
+          res.status(400).json({
+            error: 'Owner username must be 4–32 characters using only letters, numbers, and underscores (_).',
+          });
+          return;
+        }
+        if (db.usernameRegistry[lower] && db.usernameRegistry[lower] !== user.uid) {
+          res.status(409).json({ error: 'That username is already taken.' });
+          return;
+        }
+        delete db.usernameRegistry[user.usernameLowercase];
+        db.usernameRegistry[lower] = user.uid;
+        user.username = lower;
+        user.usernameLowercase = lower;
+      }
+    }
+
+    if (displayName !== undefined) {
+      const clean = String(displayName).trim();
+      if (clean.length < 2 || clean.length > 64) {
+        res.status(400).json({ error: 'Display name must be between 2 and 64 characters.' });
+        return;
+      }
+      user.displayName = clean;
+    }
+
+    if (bio !== undefined) {
+      const cleanBio = String(bio).trim();
+      if (cleanBio.length > 280) {
+        res.status(400).json({ error: 'Bio cannot exceed 280 characters.' });
+        return;
+      }
+      user.bio = cleanBio;
+    }
+
+    if (photoURL !== undefined) {
+      const cleanUrl = String(photoURL).trim();
+      if (cleanUrl && !isTrustedHostedImageUrl(cleanUrl)) {
+        res.status(400).json({ error: 'Profile pictures must be uploaded through ChatBoat image hosting.' });
+        return;
+      }
+      user.photoURL = cleanUrl;
+    }
+
+    if (typeof profileSetupComplete === 'boolean') {
+      user.profileSetupComplete = profileSetupComplete;
+    }
+
+    if (themePreference && ['light', 'dark', 'system'].includes(themePreference)) {
+      user.themePreference = themePreference;
+    }
+
+    if (typeof language === 'string' && language.length >= 2 && language.length <= 12) {
+      user.language = language;
+    }
+
+    if (notificationPrefs && typeof notificationPrefs === 'object') {
+      user.notificationPrefs = { ...user.notificationPrefs, ...notificationPrefs };
+    }
+
+    if (privacyPrefs && typeof privacyPrefs === 'object') {
+      user.privacyPrefs = { ...defaultPrivacyPrefs(), ...user.privacyPrefs, ...privacyPrefs };
+    }
+
+    if (chatCategories !== undefined) {
+      if (!Array.isArray(chatCategories)) {
+        res.status(400).json({ error: 'chatCategories must be an array.' });
+        return;
+      }
+      const allowedKinds = new Set(['unread', 'users', 'private', 'groups', 'channels', 'bots', 'archived', 'custom']);
+      const sanitized: ChatCategory[] = [];
+      const seenIds = new Set<string>();
+      for (const raw of chatCategories.slice(0, 15)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawObj = raw as Record<string, unknown>;
+        const id = String(rawObj.id || '').trim().slice(0, 64);
+        const name = String(rawObj.name || '').trim().slice(0, 24);
+        const kind = String(rawObj.kind || '').trim();
+        if (!id || !name || !allowedKinds.has(kind) || seenIds.has(id)) continue;
+        seenIds.add(id);
+        if (kind === 'custom') {
+          const rawIds = Array.isArray(rawObj.includedIds) ? rawObj.includedIds : [];
+          const includedIds = Array.from(
+            new Set(
+              rawIds
+                .map((x) => String(x || '').trim())
+                .filter(Boolean)
+                .slice(0, 200)
+            )
+          );
+          sanitized.push({
+            id,
+            name,
+            kind: 'custom',
+            includeChats: Boolean(rawObj.includeChats),
+            includeGroups: Boolean(rawObj.includeGroups),
+            includeChannels: Boolean(rawObj.includeChannels),
+            includeBots: Boolean(rawObj.includeBots),
+            onlyUnread: Boolean(rawObj.onlyUnread),
+            includedIds,
+          });
+        } else {
+          sanitized.push({
+            id,
+            name,
+            kind: kind as BuiltinCategoryKind,
+          });
+        }
+      }
+      user.chatCategories = sanitized;
+    }
+
+    user.updatedAt = Date.now();
+    await persistDb();
+    emitToUsers(Object.keys(db.users), 'user:updated', {
+      user: toPublicUser(user),
+    });
+    res.json({ user: toPrivateUser(user) });
+  });
+
+  router.post('/users/me/phone', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    ensureUserIdentityMigrations();
+    const user = req.user!;
+    const countryCode = String(req.body?.countryCode || '').trim();
+    const phoneNumberRaw = String(req.body?.phoneNumber || '').trim();
+    const otpCode = String(req.body?.otpCode || '').trim();
+
+    const parsed = parsePhoneInput(countryCode, phoneNumberRaw);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    if (user.phoneNormalized === parsed.normalized) {
+      user.phoneCountryCode = parsed.countryCode;
+      user.phoneNumber = parsed.formatted;
+      user.updatedAt = Date.now();
+      await persistDb();
+      res.json({ user: toPrivateUser(user) });
+      return;
+    }
+
+    const existingOwnerUid = db.phoneRegistry[parsed.normalized];
+    if (existingOwnerUid && existingOwnerUid !== user.uid) {
+      res.status(409).json({ error: 'This phone number is already used by another ChatBoat account.' });
+      return;
+    }
+
+    let matchedOtp: UnknownNumberOtpRecord | null = null;
+    let matchedVirtualNumber: VirtualNumberRecord | null = null;
+
+    if (parsed.isUnknownCountry) {
+      if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+        if (!user.isOwner) {
+          res.status(403).json({ error: 'The number +888 000 000 is reserved for the ChatBoat owner.' });
+          return;
+        }
+      } else {
+        const vNum = db.virtualNumbers[parsed.normalized];
+        if (!vNum || vNum.status !== 'available') {
+          res.status(400).json({
+            error:
+              'This Unknown Country (+888) number is not valid or has already been claimed. Request an active +888 number from the ChatBoat Admin.',
+          });
+          return;
+        }
+
+        if (!checkRateLimit(`otp_try:${parsed.normalized}`, 10, 15 * 60 * 1000)) {
+          res.status(429).json({ error: 'Too many invalid OTP attempts. Please request a fresh OTP.' });
+          return;
+        }
+
+        matchedOtp = findMatchingActiveOtp(parsed.normalized, otpCode, 'settings');
+        if (!matchedOtp) {
+          res.status(400).json({
+            error: 'Invalid or expired 6-digit OTP. Request an OTP and get the code from the Admin Panel.',
+            code: 'OTP_INVALID',
+          });
+          return;
+        }
+        matchedVirtualNumber = vNum;
+      }
+    }
+
+    if (user.phoneNormalized && db.phoneRegistry[user.phoneNormalized] === user.uid) {
+      delete db.phoneRegistry[user.phoneNormalized];
+    }
+
+    const now = Date.now();
+    user.phoneCountryCode = parsed.countryCode;
+    user.phoneNumber = parsed.formatted;
+    user.phoneNormalized = parsed.normalized;
+    user.updatedAt = now;
+    db.phoneRegistry[parsed.normalized] = user.uid;
+
+    if (matchedOtp) {
+      matchedOtp.used = true;
+    }
+    if (matchedVirtualNumber) {
+      matchedVirtualNumber.status = 'used';
+      matchedVirtualNumber.assignedToUid = user.uid;
+      matchedVirtualNumber.assignedUsername = user.usernameLowercase;
+      matchedVirtualNumber.assignedAt = now;
+    }
+
+    await persistDb();
+    emitToUsers(Object.keys(db.users), 'user:updated', {
+      user: toPublicUser(user),
+    });
+    res.json({ user: toPrivateUser(user) });
+  });
+
+  router.get('/users/me/blocks', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const blockedIds = db.userBlocks[req.user!.uid] || [];
+    const users = blockedIds.map((id) => db.users[id]).filter(Boolean).map((u) => toPublicUser(u, req.user!.uid));
+    res.json({ blockedUsers: users });
+  });
+
+  router.post('/users/:uid/block', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const targetUid = String(req.params.uid || '');
+    if (targetUid === req.user!.uid) {
+      res.status(400).json({ error: 'You cannot block yourself.' });
+      return;
+    }
+    if (targetUid === CB_NOTIFICATIONS_BOT_UID) {
+      res.status(400).json({ error: 'CB Notifications is a system bot and cannot be blocked.' });
+      return;
+    }
+    if (!db.users[targetUid]) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (!db.userBlocks[req.user!.uid]) db.userBlocks[req.user!.uid] = [];
+    if (!db.userBlocks[req.user!.uid].includes(targetUid)) {
+      db.userBlocks[req.user!.uid].push(targetUid);
+    }
+    await persistDb();
+    res.json({ ok: true, blocked: true });
+  });
+
+  router.delete('/users/:uid/block', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const targetUid = String(req.params.uid || '');
+    db.userBlocks[req.user!.uid] = (db.userBlocks[req.user!.uid] || []).filter((id) => id !== targetUid);
+    await persistDb();
+    res.json({ ok: true, blocked: false });
+  });
+
+  router.post('/users/resolve-mentions', (req, res) => {
+    const rawList: unknown[] = Array.isArray(req.body?.usernames) ? req.body.usernames : [];
+    const validMentions: Record<string, { type: 'user' | 'channel' | 'group'; username: string; path: string }> = {};
+    const seen = new Set<string>();
+
+    for (const item of rawList) {
+      if (typeof item !== 'string') continue;
+      const lower = item.trim().replace(/^@+/, '').toLowerCase();
+      if (!lower || seen.has(lower) || !/^[a-z0-9_]{1,32}$/.test(lower)) continue;
+      seen.add(lower);
+      if (seen.size > 100) break;
+
+      const uid = db.usernameRegistry[lower];
+      const user = uid ? db.users[uid] : undefined;
+      if (user) {
+        validMentions[lower] = {
+          type: 'user',
+          username: user.username,
+          path: `/u/${encodeURIComponent(user.username)}`,
+        };
+        continue;
+      }
+
+      const channelId = db.channelUsernameRegistry[lower];
+      const channel = channelId ? db.channels[channelId] : undefined;
+      if (channel && !channel.isBanned) {
+        validMentions[lower] = {
+          type: 'channel',
+          username: channel.username,
+          path: `/c/${encodeURIComponent(channel.username)}`,
+        };
+        continue;
+      }
+
+      const groupId = db.groupUsernameRegistry[lower];
+      const group = groupId ? db.groups[groupId] : undefined;
+      if (group && !group.isBanned && !group.isPrivate) {
+        validMentions[lower] = {
+          type: 'group',
+          username: group.username,
+          path: `/g/${encodeURIComponent(group.username)}`,
+        };
+      }
+    }
+
+    res.json({ validMentions });
+  });
+
+  router.get('/users/by-username/:username', (req: AuthenticatedRequest, res) => {
+    const lower = String(req.params.username || '').trim().toLowerCase();
+    const uid = db.usernameRegistry[lower];
+    const user = uid ? db.users[uid] : undefined;
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const viewerUid = req.user?.uid;
+    const isBlockedByMe = viewerUid ? (db.userBlocks[viewerUid] || []).includes(user.uid) : false;
+    res.json({ user: toPublicUser(user, viewerUid), isBlockedByMe });
+  });
+
+  router.get('/users/:uid', (req: AuthenticatedRequest, res) => {
+    const rawId = String(req.params.uid || '').trim();
+    const resolvedUid = /^(?:\d{8}|\d{10})$/.test(rawId) && db.userIdRegistry[rawId] ? db.userIdRegistry[rawId] : rawId;
+    const user = db.users[resolvedUid];
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const viewerUid = req.user?.uid;
+    const isBlockedByMe = viewerUid ? (db.userBlocks[viewerUid] || []).includes(user.uid) : false;
+    res.json({ user: toPublicUser(user, viewerUid), isBlockedByMe });
+  });
+
+  // =========================================================================
+  // PRIVATE CHATS & REAL-TIME 1-TO-1 MESSAGING
+  // =========================================================================
+
+  router.get('/chats', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    if (ensureNotificationBotChat(uid)) {
+      await persistDb();
+    }
+    const list = Object.values(db.chats)
+      .filter((c) => {
+        if (!c.participants.includes(uid)) return false;
+        const deletedAt = c.deletedFor[uid] || 0;
+        if (deletedAt > 0 && c.lastMessageAt <= deletedAt) return false;
+        return true;
+      })
+      .map((c) => {
+        const otherUid = c.participants.find((p) => p !== uid) || uid;
+        const other = db.users[otherUid];
+        const clearedAt = c.clearedAt[uid] || 0;
+        const allMsgs = db.messages[c.chatId] || [];
+        const visibleMsgs = allMsgs.filter((m) => m.createdAt > clearedAt && !m.deletedFor.includes(uid));
+        const latestVisible = visibleMsgs[visibleMsgs.length - 1];
+        const lastMessage = latestVisible
+          ? latestVisible.deletedAt
+            ? 'This message was deleted.'
+            : latestVisible.type === 'image'
+              ? latestVisible.text
+                ? `Photo: ${latestVisible.text}`
+                : 'Photo'
+              : latestVisible.text.slice(0, 120)
+          : allMsgs.length > 0
+            ? 'No messages'
+            : c.lastMessage;
+        const lastMessageAt = latestVisible ? latestVisible.createdAt : clearedAt > 0 ? clearedAt : c.lastMessageAt;
+        return {
+          ...c,
+          lastMessage,
+          lastMessageAt,
+          otherUser: other ? toPublicUser(other, uid) : null,
+        };
+      })
+      .sort((a, b) => {
+        const pinA = a.pinnedBy[uid] ? 1 : 0;
+        const pinB = b.pinnedBy[uid] ? 1 : 0;
+        if (pinA !== pinB) return pinB - pinA;
+        return b.lastMessageAt - a.lastMessageAt;
+      });
+    res.json({ chats: list });
+  });
+
+  function canUserMessageRecipient(senderUid: string, recipientUid: string): { allowed: boolean; error?: string } {
+    const recipient = db.users[recipientUid];
+    if (!recipient) return { allowed: true };
+    const isRecipientOwner = recipient.isOwner || recipient.emailLowercase === OWNER_EMAIL;
+    if (!isRecipientOwner) return { allowed: true };
+
+    const sender = db.users[senderUid];
+    if (!sender) return { allowed: false, error: 'Sender account not found.' };
+    if (sender.isOwner || senderUid === recipientUid) return { allowed: true };
+
+    const setting = db.ownerMessageSetting || 'everyone';
+    if (setting === 'everyone') {
+      return { allowed: true };
+    }
+    if (setting === 'verified_only') {
+      if (sender.isVerified || sender.isOfficial) {
+        return { allowed: true };
+      }
+      return { allowed: false, error: 'The owner only accepts messages from verified users.' };
+    }
+    if (setting === 'selected_only') {
+      const allowedList = db.ownerAllowedUsernames || [];
+      const senderUname = sender.usernameLowercase;
+      if (allowedList.includes(senderUname)) {
+        return { allowed: true };
+      }
+      return { allowed: false, error: 'The owner only accepts messages from selected usernames.' };
+    }
+    return { allowed: true };
+  }
+
+  router.post('/chats', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const targetUid = String(req.body?.targetUid || '');
+    const uid = req.user!.uid;
+    if (!targetUid || targetUid === uid) {
+      res.status(400).json({ error: 'Invalid conversation recipient.' });
+      return;
+    }
+    const target = db.users[targetUid];
+    if (!target || target.isBanned) {
+      res.status(404).json({ error: 'Recipient user is unavailable.' });
+      return;
+    }
+    if (isUserBlockedEitherWay(uid, targetUid)) {
+      res.status(403).json({ error: 'Cannot start conversation due to user block settings.' });
+      return;
+    }
+
+    const permission = canUserMessageRecipient(uid, targetUid);
+    if (!permission.allowed) {
+      res.status(403).json({ error: permission.error || 'You are not permitted to message the owner.' });
+      return;
+    }
+
+    const sorted = [uid, targetUid].sort();
+    const chatId = `chat_${sorted[0]}_${sorted[1]}`;
+    let chat = db.chats[chatId];
+    if (!chat) {
+      const now = Date.now();
+      chat = {
+        chatId,
+        participants: sorted,
+        createdAt: now,
+        lastMessage: '',
+        lastMessageType: 'none',
+        lastMessageSenderId: null,
+        lastMessageAt: now,
+        unreadCounts: { [uid]: 0, [targetUid]: 0 },
+        pinnedBy: {},
+        archivedBy: {},
+        mutedBy: {},
+        clearedAt: {},
+        deletedFor: {},
+        pinnedMessageId: null,
+      };
+      db.chats[chatId] = chat;
+      db.messages[chatId] = [];
+      await persistDb();
+    }
+
+    res.json({ chat: { ...chat, otherUser: toPublicUser(target, uid) } });
+  });
+
+  router.get('/chats/:chatId/messages', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const chat = db.chats[chatId];
+    const uid = req.user!.uid;
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied to this conversation.' });
+      return;
+    }
+
+    const clearedAt = chat.clearedAt[uid] || 0;
+    const before = Number(req.query.before || 0);
+    const limit = Math.min(Number(req.query.limit || 40), 100);
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    let all = (db.messages[chatId] || []).filter((m) => {
+      if (m.createdAt <= clearedAt) return false;
+      if (m.deletedFor.includes(uid)) return false;
+      if (q && !m.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const total = all.length;
+    if (before > 0) {
+      all = all.filter((m) => m.createdAt < before);
+    }
+
+    const slice = all.slice(-limit);
+    const hasMore = all.length > slice.length;
+
+    const otherUid = chat.participants.find((p) => p !== uid) || uid;
+    const other = db.users[otherUid];
+
+    res.json({
+      chat: { ...chat, otherUser: other ? toPublicUser(other, uid) : null },
+      messages: slice,
+      hasMore,
+      total,
+      isBlocked: isUserBlockedEitherWay(uid, otherUid),
+      blockedByMe: (db.userBlocks[uid] || []).includes(otherUid),
+    });
+  });
+
+  router.post('/chats/:chatId/messages', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`msg:${uid}`, 60, 60 * 1000)) {
+      res.status(429).json({ error: 'Slow down — message rate limit reached.' });
+      return;
+    }
+
+    const chatId = String(req.params.chatId || '');
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'You are not a participant in this conversation.' });
+      return;
+    }
+
+    const otherUid = chat.participants.find((p) => p !== uid)!;
+    const otherUser = db.users[otherUid];
+    if (!otherUser || otherUser.isBanned) {
+      res.status(403).json({ error: 'Recipient account is unavailable.' });
+      return;
+    }
+    if (otherUser.isNonRepliable || otherUid === CB_NOTIFICATIONS_BOT_UID) {
+      res.status(403).json({ error: 'CB Notifications is a non-repliable bot. Replies are disabled.' });
+      return;
+    }
+    if (isUserBlockedEitherWay(uid, otherUid)) {
+      res.status(403).json({ error: 'Messaging is disabled because one participant blocked the other.' });
+      return;
+    }
+
+    const permission = canUserMessageRecipient(uid, otherUid);
+    if (!permission.allowed) {
+      res.status(403).json({ error: permission.error || 'You are not permitted to message the owner.' });
+      return;
+    }
+
+    const type = req.body?.type === 'image' ? 'image' : 'text';
+    const text = String(req.body?.text || '').trim();
+    const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
+    const replyToId = req.body?.replyToId ? String(req.body.replyToId) : null;
+    const forwardedFrom = req.body?.forwardedFrom || null;
+
+    if (type === 'text' && (!text || text.length > 4000)) {
+      res.status(400).json({ error: 'Message text must be between 1 and 4000 characters.' });
+      return;
+    }
+    if (type === 'image') {
+      if (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl)) {
+        res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' });
+        return;
+      }
+      if (text.length > 1000) {
+        res.status(400).json({ error: 'Image caption cannot exceed 1000 characters.' });
+        return;
+      }
+    }
+
+    let replySnapshot = null;
+    if (replyToId) {
+      const targetMsg = (db.messages[chatId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
+      if (targetMsg) {
+        const sender = db.users[targetMsg.senderId];
+        const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
+        replySnapshot = {
+          messageId: targetMsg.messageId,
+          senderId: targetMsg.senderId,
+          senderName: sender?.displayName || 'User',
+          type: targetMsg.type,
+          text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
+        };
+      }
+    }
+
+    const now = Date.now();
+    const msg: Message = {
+      messageId: generateId('msg'),
+      chatId,
+      senderId: uid,
+      type,
+      text,
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
+      replyTo: replySnapshot,
+      forwardedFrom:
+        forwardedFrom && typeof forwardedFrom.name === 'string'
+          ? { name: String(forwardedFrom.name).slice(0, 64), username: forwardedFrom.username }
+          : null,
+      reactions: {},
+      readBy: [uid],
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+      deletedFor: [],
+    };
+
+    if (!db.messages[chatId]) db.messages[chatId] = [];
+    db.messages[chatId].push(msg);
+
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    chat.lastMessage = type === 'image' ? (text ? `${photoLabel}: ${text}` : photoLabel) : text.slice(0, 120);
+    chat.lastMessageType = type;
+    chat.lastMessageSenderId = uid;
+    chat.lastMessageAt = now;
+    chat.unreadCounts[otherUid] = (chat.unreadCounts[otherUid] || 0) + 1;
+    delete chat.deletedFor[uid];
+    delete chat.deletedFor[otherUid];
+
+    if (!chat.mutedBy[otherUid]) {
+      const notif = addNotification({
+        recipientId: otherUid,
+        type: 'private_message',
+        title: req.user!.displayName,
+        body: chat.lastMessage,
+        senderId: uid,
+        referenceId: chatId,
+        referenceType: 'chat',
+      });
+      if (notif) emitToUser(otherUid, 'notification:new', notif);
+    }
+
+    await persistDb();
+    emitToUsers(chat.participants, 'chat:message', { chatId, message: msg, chat });
+    res.status(201).json({ message: msg, chat });
+  });
+
+  router.patch('/chats/:chatId/messages/:messageId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(req.user!.uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const list = db.messages[chatId] || [];
+    const msg = list.find((m) => m.messageId === messageId);
+    if (!msg || msg.deletedAt) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== req.user!.uid || msg.type !== 'text') {
+      res.status(403).json({ error: 'Only your own text messages can be edited.' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text || text.length > 4000) {
+      res.status(400).json({ error: 'Message text must be between 1 and 4000 characters.' });
+      return;
+    }
+    msg.text = text;
+    msg.editedAt = Date.now();
+    if (list[list.length - 1]?.messageId === msg.messageId) {
+      chat.lastMessage = text.slice(0, 120);
+    }
+    await persistDb();
+    emitToUsers(chat.participants, 'chat:message:update', { chatId, message: msg });
+    res.json({ message: msg });
+  });
+
+  router.delete('/chats/:chatId/messages/:messageId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    const scope = req.query.scope === 'both' ? 'both' : 'me';
+    const chat = db.chats[chatId];
+    const uid = req.user!.uid;
+
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    const list = db.messages[chatId] || [];
+    const msg = list.find((m) => m.messageId === messageId);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+
+    if (scope === 'both') {
+      if (msg.senderId !== uid && !req.user!.isOwner) {
+        res.status(403).json({ error: 'You can only delete your own messages for everyone.' });
+        return;
+      }
+      msg.deletedAt = Date.now();
+      msg.text = 'This message was deleted.';
+      msg.imageURL = '';
+      if (chat.pinnedMessageId === msg.messageId) chat.pinnedMessageId = null;
+      if (list[list.length - 1]?.messageId === msg.messageId) {
+        chat.lastMessage = 'This message was deleted.';
+        chat.lastMessageType = 'text';
+      }
+      await persistDb();
+      emitToUsers(chat.participants, 'chat:message:update', { chatId, message: msg });
+      res.json({ ok: true, message: msg });
+    } else {
+      if (!msg.deletedFor.includes(uid)) msg.deletedFor.push(uid);
+      await persistDb();
+      res.json({ ok: true, messageId });
+    }
+  });
+
+  router.post('/chats/:chatId/messages/:messageId/react', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    const emoji = String(req.body?.emoji || '').trim();
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    if (!emoji || emoji.length > 12) {
+      res.status(400).json({ error: 'Invalid reaction.' });
+      return;
+    }
+    const msg = (db.messages[chatId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const existing = msg.reactions[emoji] || [];
+    if (existing.includes(uid)) {
+      msg.reactions[emoji] = existing.filter((id) => id !== uid);
+      if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
+    } else {
+      msg.reactions[emoji] = [...existing, uid];
+    }
+    await persistDb();
+    emitToUsers(chat.participants, 'chat:message:update', { chatId, message: msg });
+    res.json({ message: msg });
+  });
+
+  router.post('/chats/:chatId/read', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    chat.unreadCounts[uid] = 0;
+    const list = db.messages[chatId] || [];
+    let changed = false;
+    for (const m of list) {
+      if (!m.readBy.includes(uid)) {
+        m.readBy.push(uid);
+        changed = true;
+      }
+    }
+    await persistDb();
+    if (changed) {
+      emitToUsers(chat.participants, 'chat:read', { chatId, uid });
+    }
+    res.json({ ok: true });
+  });
+
+  router.patch('/chats/:chatId/preferences', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const { pinned, archived, muted } = req.body || {};
+    if (typeof pinned === 'boolean') chat.pinnedBy[uid] = pinned;
+    if (typeof archived === 'boolean') chat.archivedBy[uid] = archived;
+    if (typeof muted === 'boolean') chat.mutedBy[uid] = muted;
+    await persistDb();
+    res.json({ chat });
+  });
+
+  router.post('/chats/:chatId/pin', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    chat.pinnedMessageId = req.body?.messageId ? String(req.body.messageId) : null;
+    await persistDb();
+    emitToUsers(chat.participants, 'chat:pin', { chatId, pinnedMessageId: chat.pinnedMessageId });
+    res.json({ chat });
+  });
+
+  router.post('/chats/:chatId/clear', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    chat.clearedAt[uid] = Date.now();
+    chat.unreadCounts[uid] = 0;
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.delete('/chats/:chatId', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const chatId = String(req.params.chatId || '');
+    const scope = req.query.scope === 'both' ? 'both' : 'me';
+    const uid = req.user!.uid;
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const isBotChat = chat.participants.includes(CB_NOTIFICATIONS_BOT_UID);
+    if (scope === 'both' && !isBotChat) {
+      const participants = [...chat.participants];
+      delete db.messages[chatId];
+      delete db.chats[chatId];
+      await persistDb();
+      emitToUsers(participants, 'chat:deleted', { chatId, scope: 'both' });
+      res.json({ ok: true, scope: 'both' });
+      return;
+    }
+    const now = Date.now();
+    chat.deletedFor[uid] = now;
+    chat.clearedAt[uid] = now;
+    chat.unreadCounts[uid] = 0;
+    await persistDb();
+    emitToUser(uid, 'chat:deleted', { chatId, scope: 'me' });
+    res.json({ ok: true, scope: 'me' });
+  });
+
+  // =========================================================================
+  // GROUPS (PUBLIC & PRIVATE)
+  // =========================================================================
+
+  function decorateGroupForViewer(group: Group, uid?: string): Group {
+    const members = db.groupMembers[group.groupId] || [];
+    const me = uid ? members.find((m) => m.uid === uid) : undefined;
+    return {
+      ...group,
+      inviteCode: me ? group.inviteCode : '',
+      isMember: Boolean(me),
+      myRole: me?.role || null,
+      isMuted: me?.muted || false,
+    };
+  }
+
+  router.get('/groups', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const myGroups: Group[] = [];
+    for (const group of Object.values(db.groups)) {
+      if (group.isBanned && !req.user!.isOwner) continue;
+      const members = db.groupMembers[group.groupId] || [];
+      if (members.some((m) => m.uid === uid)) {
+        myGroups.push(decorateGroupForViewer(group, uid));
+      }
+    }
+    myGroups.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+    res.json({ groups: myGroups });
+  });
+
+  router.post('/groups', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const name = String(req.body?.name || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const description = String(req.body?.description || '').trim();
+    const photoURL = String(req.body?.photoURL || '').trim();
+    const isPrivate = Boolean(req.body?.isPrivate);
+
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Group name must be between 2 and 80 characters.' });
+      return;
+    }
+    const allowOwnerRule = Boolean(req.user!.isOwner);
+    let lower = '';
+    if (!isPrivate) {
+      if (!isValidEntityUsername(username, allowOwnerRule)) {
+        res.status(400).json({
+          error: allowOwnerRule
+            ? 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).'
+            : 'Public group username must be 6–24 characters using only letters, numbers, and underscores (_).',
+        });
+        return;
+      }
+      lower = username.toLowerCase();
+      if (db.groupUsernameRegistry[lower]) {
+        res.status(409).json({ error: 'That group username is already taken.' });
+        return;
+      }
+    }
+    if (photoURL && !isTrustedHostedImageUrl(photoURL)) {
+      res.status(400).json({ error: 'Group pictures must be uploaded through ChatBoat hosting.' });
+      return;
+    }
+
+    const now = Date.now();
+    const groupId = generateId('grp');
+    const group: Group = {
+      groupId,
+      userId: generateUniqueTenDigitEntityId(),
+      name,
+      username: lower,
+      usernameLowercase: lower,
+      description: description.slice(0, 400),
+      photoURL,
+      ownerId: uid,
+      admins: [uid],
+      membersCount: 1,
+      isPrivate,
+      inviteCode: generateId('inv'),
+      isVerified: false,
+      isOfficial: false,
+      isBanned: false,
+      pinnedMessageId: null,
+      allowMemberMessages: true,
+      allowMemberInvites: !isPrivate,
+      lastMessage: `${req.user!.displayName} created the group`,
+      lastMessageAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const ownerMember: GroupMember = {
+      id: `${groupId}_${uid}`,
+      groupId,
+      uid,
+      role: 'owner',
+      canSendMessages: true,
+      canInvite: true,
+      muted: false,
+      joinedAt: now,
+    };
+
+    db.groups[groupId] = group;
+    if (!isPrivate && lower) {
+      db.groupUsernameRegistry[lower] = groupId;
+    }
+    db.groupMembers[groupId] = [ownerMember];
+    db.groupMessages[groupId] = [
+      {
+        messageId: generateId('gmsg'),
+        groupId,
+        senderId: uid,
+        type: 'system',
+        text: `${req.user!.displayName} created ${name}`,
+        imageURL: '',
+        replyTo: null,
+        reactions: {},
+        createdAt: now,
+        editedAt: null,
+        deletedAt: null,
+      },
+    ];
+
+    await persistDb();
+    res.status(201).json({ group: decorateGroupForViewer(group, uid) });
+  });
+
+  router.get('/groups/invite/:inviteCode', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.inviteCode || '');
+    const group = Object.values(db.groups).find((g) => g.inviteCode === code);
+    if (!group || (group.isBanned && !req.user!.isOwner)) {
+      res.status(404).json({ error: 'Invite link is invalid or expired.' });
+      return;
+    }
+    res.json({ group: decorateGroupForViewer(group, req.user!.uid) });
+  });
+
+  router.post('/groups/invite/:inviteCode/join', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.inviteCode || '');
+    const uid = req.user!.uid;
+    const group = Object.values(db.groups).find((g) => g.inviteCode === code);
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Invite link is invalid or this group is unavailable.' });
+      return;
+    }
+    const members = db.groupMembers[group.groupId] || [];
+    if (!members.some((m) => m.uid === uid)) {
+      members.push({
+        id: `${group.groupId}_${uid}`,
+        groupId: group.groupId,
+        uid,
+        role: 'member',
+        canSendMessages: true,
+        canInvite: group.allowMemberInvites,
+        muted: false,
+        joinedAt: Date.now(),
+      });
+      group.membersCount = members.length;
+      group.updatedAt = Date.now();
+      await persistDb();
+    }
+    res.json({ group: decorateGroupForViewer(group, uid) });
+  });
+
+  router.get('/groups/by-username/:username', (req: AuthenticatedRequest, res) => {
+    const lower = String(req.params.username || '').trim().toLowerCase();
+    const groupId = lower ? db.groupUsernameRegistry[lower] : undefined;
+    const group = groupId ? db.groups[groupId] : undefined;
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.isBanned && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    const members = db.groupMembers[group.groupId] || [];
+    const viewerUid = req.user?.uid;
+    const isMember = viewerUid ? members.some((m) => m.uid === viewerUid) : false;
+    if (group.isPrivate && !isMember && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This private group is only accessible to its members.' });
+      return;
+    }
+    res.json({ group: decorateGroupForViewer(group, viewerUid) });
+  });
+
+  router.get('/groups/:groupId', (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.isBanned && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const viewerUid = req.user?.uid;
+    const isMember = viewerUid ? members.some((m) => m.uid === viewerUid) : false;
+    if (group.isPrivate && !isMember && !req.user?.isOwner) {
+      res.status(403).json({ error: 'Private group information is restricted to members.' });
+      return;
+    }
+    res.json({ group: decorateGroupForViewer(group, viewerUid) });
+  });
+
+  router.post('/groups/:groupId/join', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Group not found or unavailable.' });
+      return;
+    }
+    if (group.isPrivate) {
+      res.status(403).json({ error: 'Private groups require an invitation link or admin invite.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    if (!members.some((m) => m.uid === uid)) {
+      members.push({
+        id: `${groupId}_${uid}`,
+        groupId,
+        uid,
+        role: 'member',
+        canSendMessages: true,
+        canInvite: group.allowMemberInvites,
+        muted: false,
+        joinedAt: Date.now(),
+      });
+      group.membersCount = members.length;
+      group.updatedAt = Date.now();
+      await persistDb();
+    }
+    res.json({ group: decorateGroupForViewer(group, uid) });
+  });
+
+  router.post('/groups/:groupId/leave', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const remaining = members.filter((m) => m.uid !== uid);
+    if (group.ownerId === uid) {
+      if (remaining.length === 0) {
+        if (group.usernameLowercase) {
+          delete db.groupUsernameRegistry[group.usernameLowercase];
+        }
+        delete db.groups[groupId];
+        delete db.groupMembers[groupId];
+        delete db.groupMessages[groupId];
+        await persistDb();
+        res.json({ ok: true, deleted: true });
+        return;
+      }
+      const nextOwner = remaining.find((m) => m.role === 'admin') || remaining[0];
+      nextOwner.role = 'owner';
+      nextOwner.canSendMessages = true;
+      nextOwner.canInvite = true;
+      group.ownerId = nextOwner.uid;
+      if (!group.admins.includes(nextOwner.uid)) group.admins.push(nextOwner.uid);
+    }
+    group.admins = group.admins.filter((a) => a !== uid);
+    db.groupMembers[groupId] = remaining;
+    group.membersCount = remaining.length;
+    group.updatedAt = Date.now();
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.patch('/groups/:groupId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (!group.admins.includes(uid) && group.ownerId !== uid) {
+      res.status(403).json({ error: 'Only group administrators can edit group settings.' });
+      return;
+    }
+    const { name, username, description, photoURL, isPrivate, allowMemberMessages, allowMemberInvites } = req.body || {};
+    const nextPrivate = typeof isPrivate === 'boolean' ? isPrivate : group.isPrivate;
+
+    if (name !== undefined) {
+      const clean = String(name).trim();
+      if (clean.length < 2 || clean.length > 80) {
+        res.status(400).json({ error: 'Group name must be 2–80 characters.' });
+        return;
+      }
+      group.name = clean;
+    }
+    if (nextPrivate) {
+      if (group.usernameLowercase) {
+        delete db.groupUsernameRegistry[group.usernameLowercase];
+      }
+      group.username = '';
+      group.usernameLowercase = '';
+      if (!group.inviteCode) {
+        group.inviteCode = generateId('inv');
+      }
+    } else {
+      const candidateUsername = username !== undefined ? String(username).trim().replace(/^@/, '') : group.username;
+      const lower = candidateUsername.toLowerCase();
+      if (!lower || lower !== group.usernameLowercase) {
+        const allowOwnerRule = Boolean(req.user!.isOwner);
+        if (!isValidEntityUsername(candidateUsername, allowOwnerRule)) {
+          res.status(400).json({
+            error: allowOwnerRule
+              ? 'Public group username must be 4–24 characters using only letters, numbers, and underscores (_).'
+              : 'Public group username must be 6–24 characters using only letters, numbers, and underscores (_).',
+          });
+          return;
+        }
+        if (db.groupUsernameRegistry[lower] && db.groupUsernameRegistry[lower] !== groupId) {
+          res.status(409).json({ error: 'That group username is already taken.' });
+          return;
+        }
+        if (group.usernameLowercase) {
+          delete db.groupUsernameRegistry[group.usernameLowercase];
+        }
+        db.groupUsernameRegistry[lower] = groupId;
+        group.username = lower;
+        group.usernameLowercase = lower;
+      }
+    }
+    if (description !== undefined) group.description = String(description).trim().slice(0, 400);
+    if (photoURL !== undefined) {
+      const clean = String(photoURL).trim();
+      if (clean && !isTrustedHostedImageUrl(clean)) {
+        res.status(400).json({ error: 'Group image must use ChatBoat hosting.' });
+        return;
+      }
+      group.photoURL = clean;
+    }
+    if (typeof isPrivate === 'boolean') group.isPrivate = isPrivate;
+    if (typeof allowMemberMessages === 'boolean') group.allowMemberMessages = allowMemberMessages;
+    if (typeof allowMemberInvites === 'boolean') group.allowMemberInvites = allowMemberInvites;
+    group.updatedAt = Date.now();
+    await persistDb();
+    const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
+    emitToUsers(memberUids, 'group:updated', {
+      groupId,
+      name: group.name,
+      username: group.username,
+      description: group.description,
+      photoURL: group.photoURL,
+      isPrivate: group.isPrivate,
+      allowMemberMessages: group.allowMemberMessages,
+      allowMemberInvites: group.allowMemberInvites,
+      updatedAt: group.updatedAt,
+    });
+    res.json({ group: decorateGroupForViewer(group, uid) });
+  });
+
+  router.delete('/groups/:groupId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.ownerId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Only the group owner can delete this group.' });
+      return;
+    }
+    const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
+    if (group.usernameLowercase) {
+      delete db.groupUsernameRegistry[group.usernameLowercase];
+    }
+    delete db.groups[groupId];
+    delete db.groupMembers[groupId];
+    delete db.groupMessages[groupId];
+    await persistDb();
+    emitToUsers(memberUids, 'group:deleted', { groupId });
+    res.json({ ok: true });
+  });
+
+  router.get('/groups/:groupId/members', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const isMember = members.some((m) => m.uid === uid);
+    if (group.isPrivate && !isMember && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Members list is private.' });
+      return;
+    }
+    const hydrated = members.map((m) => ({
+      ...m,
+      user: db.users[m.uid] ? toPublicUser(db.users[m.uid], uid) : null,
+    }));
+    res.json({ members: hydrated });
+  });
+
+  router.post('/groups/:groupId/members', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const actor = members.find((m) => m.uid === uid);
+    if (!actor || (actor.role === 'member' && !actor.canInvite && !group.allowMemberInvites)) {
+      res.status(403).json({ error: 'You do not have permission to add members to this group.' });
+      return;
+    }
+
+    const usernameOrUid = String(req.body?.username || req.body?.uid || '').trim().toLowerCase();
+    const targetUid = db.usernameRegistry[usernameOrUid] || (db.users[usernameOrUid] ? usernameOrUid : '');
+    const targetUser = targetUid ? db.users[targetUid] : undefined;
+    if (!targetUser || targetUser.isBanned) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (!targetUser.privacyPrefs.allowGroupInvites && actor.role === 'member') {
+      res.status(403).json({ error: 'This user restricts group invitations.' });
+      return;
+    }
+    if (members.some((m) => m.uid === targetUser.uid)) {
+      res.status(409).json({ error: 'User is already a member of this group.' });
+      return;
+    }
+
+    const newMember: GroupMember = {
+      id: `${groupId}_${targetUser.uid}`,
+      groupId,
+      uid: targetUser.uid,
+      role: 'member',
+      canSendMessages: true,
+      canInvite: group.allowMemberInvites,
+      muted: false,
+      joinedAt: Date.now(),
+    };
+    members.push(newMember);
+    group.membersCount = members.length;
+    group.updatedAt = Date.now();
+
+    sendOfficialMessage(
+      targetUser.uid,
+      `Added to Group: ${group.name}`,
+      `${req.user!.displayName} (@${req.user!.username}) added you to ${group.username ? `@${group.username}` : group.name}.`
+    );
+
+    await persistDb();
+    res.status(201).json({
+      member: { ...newMember, user: toPublicUser(targetUser, uid) },
+      membersCount: group.membersCount,
+    });
+  });
+
+  router.patch('/groups/:groupId/members/:memberUid', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const memberUid = String(req.params.memberUid || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.ownerId !== uid && !group.admins.includes(uid)) {
+      res.status(403).json({ error: 'Only group administrators can update member roles.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const target = members.find((m) => m.uid === memberUid);
+    if (!target || target.role === 'owner') {
+      res.status(404).json({ error: 'Target member cannot be modified.' });
+      return;
+    }
+
+    const { role, canSendMessages, canInvite } = req.body || {};
+    if (role && (role === 'admin' || role === 'member')) {
+      if (group.ownerId !== uid) {
+        res.status(403).json({ error: 'Only the group owner can promote or demote administrators.' });
+        return;
+      }
+      target.role = role;
+      if (role === 'admin') {
+        if (!group.admins.includes(memberUid)) group.admins.push(memberUid);
+        target.canSendMessages = true;
+        target.canInvite = true;
+      } else {
+        group.admins = group.admins.filter((a) => a !== memberUid);
+      }
+
+      const groupLabel = group.username ? `@${group.username}` : group.name;
+      sendOfficialMessage(
+        memberUid,
+        `Group Role Updated: ${group.name}`,
+        role === 'admin'
+          ? `You were promoted to administrator in ${groupLabel}.`
+          : `Your administrator role in ${groupLabel} was changed to member.`
+      );
+    }
+
+    if (typeof canSendMessages === 'boolean') target.canSendMessages = canSendMessages;
+    if (typeof canInvite === 'boolean') target.canInvite = canInvite;
+
+    await persistDb();
+    res.json({ member: { ...target, user: db.users[memberUid] ? toPublicUser(db.users[memberUid], uid) : null } });
+  });
+
+  router.delete('/groups/:groupId/members/:memberUid', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const memberUid = String(req.params.memberUid || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.ownerId !== uid && !group.admins.includes(uid)) {
+      res.status(403).json({ error: 'Only administrators can remove members.' });
+      return;
+    }
+    if (memberUid === group.ownerId) {
+      res.status(403).json({ error: 'Cannot remove the group owner.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    db.groupMembers[groupId] = members.filter((m) => m.uid !== memberUid);
+    group.admins = group.admins.filter((a) => a !== memberUid);
+    group.membersCount = db.groupMembers[groupId].length;
+    await persistDb();
+    res.json({ ok: true, membersCount: group.membersCount });
+  });
+
+  router.patch('/groups/:groupId/mute', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const members = db.groupMembers[groupId] || [];
+    const me = members.find((m) => m.uid === uid);
+    if (!me) {
+      res.status(403).json({ error: 'You are not a member of this group.' });
+      return;
+    }
+    me.muted = Boolean(req.body?.muted);
+    await persistDb();
+    res.json({ muted: me.muted });
+  });
+
+  router.get('/groups/:groupId/messages', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.isBanned && !req.user!.isOwner) {
+      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const isMember = members.some((m) => m.uid === uid);
+    if (!isMember && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Join this group to view messages.' });
+      return;
+    }
+
+    const before = Number(req.query.before || 0);
+    const limit = Math.min(Number(req.query.limit || 40), 100);
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    let all = (db.groupMessages[groupId] || []).filter((m) => {
+      if (q && !m.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (before > 0) all = all.filter((m) => m.createdAt < before);
+    const slice = all.slice(-limit).map((m) => ({
+      ...m,
+      sender: db.users[m.senderId] ? toPublicUser(db.users[m.senderId], uid) : null,
+    }));
+
+    res.json({
+      group: decorateGroupForViewer(group, uid),
+      messages: slice,
+      hasMore: all.length > slice.length,
+    });
+  });
+
+  router.post('/groups/:groupId/messages', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(403).json({ error: 'This group is unavailable for messaging.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    const me = members.find((m) => m.uid === uid);
+    if (!me) {
+      res.status(403).json({ error: 'You must be a member to send messages.' });
+      return;
+    }
+    if (me.role === 'member' && (!group.allowMemberMessages || !me.canSendMessages)) {
+      res.status(403).json({ error: 'Only administrators or permitted members can send messages in this group.' });
+      return;
+    }
+
+    const type = req.body?.type === 'image' ? 'image' : 'text';
+    const text = String(req.body?.text || '').trim();
+    const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
+    const replyToId = req.body?.replyToId ? String(req.body.replyToId) : null;
+
+    if (type === 'text' && (!text || text.length > 4000)) {
+      res.status(400).json({ error: 'Message text must be 1–4000 characters.' });
+      return;
+    }
+    if (type === 'image' && (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl))) {
+      res.status(400).json({ error: 'Images must be uploaded through ChatBoat hosting (max 10 photos).' });
+      return;
+    }
+
+    let replySnapshot = null;
+    if (replyToId) {
+      const targetMsg = (db.groupMessages[groupId] || []).find((m) => m.messageId === replyToId && !m.deletedAt);
+      if (targetMsg) {
+        const sender = db.users[targetMsg.senderId];
+        const photoCount = targetMsg.imageURLs?.length || (targetMsg.imageURL ? 1 : 0);
+        replySnapshot = {
+          messageId: targetMsg.messageId,
+          senderId: targetMsg.senderId,
+          senderName: sender?.displayName || 'Member',
+          type: targetMsg.type === 'image' ? ('image' as const) : ('text' as const),
+          text: targetMsg.type === 'image' && !targetMsg.text ? (photoCount > 1 ? `${photoCount} Photos` : 'Photo') : targetMsg.text.slice(0, 140),
+        };
+      }
+    }
+
+    const now = Date.now();
+    const msg: GroupMessage = {
+      messageId: generateId('gmsg'),
+      groupId,
+      senderId: uid,
+      type,
+      text,
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
+      replyTo: replySnapshot,
+      reactions: {},
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+    };
+
+    if (!db.groupMessages[groupId]) db.groupMessages[groupId] = [];
+    db.groupMessages[groupId].push(msg);
+
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    group.lastMessage = `${req.user!.displayName}: ${type === 'image' ? photoLabel : text.slice(0, 80)}`;
+    group.lastMessageAt = now;
+    group.updatedAt = now;
+
+    const hydrated = { ...msg, sender: toPublicUser(req.user!, uid) };
+    const memberUids = members.map((m) => m.uid);
+    for (const m of members) {
+      if (m.uid !== uid && !m.muted) {
+        const notif = addNotification({
+          recipientId: m.uid,
+          type: 'group_message',
+          title: group.name,
+          body: `${req.user!.displayName}: ${type === 'image' ? (normalizedImages.length > 1 ? `Sent ${normalizedImages.length} photos` : 'Sent a photo') : text.slice(0, 90)}`,
+          senderId: uid,
+          referenceId: groupId,
+          referenceType: 'group',
+        });
+        if (notif) emitToUser(m.uid, 'notification:new', notif);
+      }
+    }
+
+    await persistDb();
+    emitToUsers(memberUids, 'group:message', { groupId, message: hydrated, group });
+    res.status(201).json({ message: hydrated, group });
+  });
+
+  function syncGroupLastMessage(groupId: string): void {
+    const group = db.groups[groupId];
+    if (!group) return;
+    const msgs = db.groupMessages[groupId] || [];
+    const latest = msgs[msgs.length - 1];
+    if (!latest) {
+      group.lastMessage = 'No messages yet';
+      group.lastMessageAt = group.createdAt;
+      return;
+    }
+    const senderName = db.users[latest.senderId]?.displayName || 'Member';
+    if (latest.deletedAt) {
+      group.lastMessage = `${senderName}: This message was deleted.`;
+    } else if (latest.type === 'system') {
+      group.lastMessage = latest.text.slice(0, 100);
+    } else {
+      group.lastMessage = `${senderName}: ${latest.type === 'image' ? 'Photo' : latest.text.slice(0, 80)}`;
+    }
+    group.lastMessageAt = latest.createdAt;
+  }
+
+  router.patch('/groups/:groupId/messages/:messageId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const messageId = String(req.params.messageId || '');
+    const uid = req.user!.uid;
+    const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (msg.senderId !== uid || msg.type !== 'text') {
+      res.status(403).json({ error: 'Only your own text messages can be edited.' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text || text.length > 4000) {
+      res.status(400).json({ error: 'Message text must be 1–4000 characters.' });
+      return;
+    }
+    msg.text = text;
+    msg.editedAt = Date.now();
+    syncGroupLastMessage(groupId);
+    await persistDb();
+    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
+    const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
+    emitToUsers(memberUids, 'group:message:update', { groupId, message: hydrated });
+    res.json({ message: hydrated });
+  });
+
+  router.delete('/groups/:groupId/messages/:messageId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const messageId = String(req.params.messageId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const isAdmin = group.ownerId === uid || group.admins.includes(uid);
+    if (msg.senderId !== uid && !isAdmin) {
+      res.status(403).json({ error: 'Not authorized to delete this message.' });
+      return;
+    }
+    msg.deletedAt = Date.now();
+    msg.text = 'This message was deleted.';
+    msg.imageURL = '';
+    if (group.pinnedMessageId === msg.messageId) group.pinnedMessageId = null;
+    syncGroupLastMessage(groupId);
+    await persistDb();
+    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
+    const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
+    emitToUsers(memberUids, 'group:message:update', { groupId, message: hydrated });
+    res.json({ ok: true, message: hydrated });
+  });
+
+  router.post('/groups/:groupId/messages/:messageId/react', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const messageId = String(req.params.messageId || '');
+    const emoji = String(req.body?.emoji || '').trim();
+    const uid = req.user!.uid;
+    const members = db.groupMembers[groupId] || [];
+    if (!members.some((m) => m.uid === uid)) {
+      res.status(403).json({ error: 'Members only.' });
+      return;
+    }
+    const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
+    if (!msg || !emoji || emoji.length > 12) {
+      res.status(400).json({ error: 'Invalid message or reaction.' });
+      return;
+    }
+    const existing = msg.reactions[emoji] || [];
+    msg.reactions[emoji] = existing.includes(uid)
+      ? existing.filter((id) => id !== uid)
+      : [...existing, uid];
+    if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
+    await persistDb();
+    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
+    emitToUsers(members.map((m) => m.uid), 'group:message:update', { groupId, message: hydrated });
+    res.json({ message: hydrated });
+  });
+
+  router.post('/groups/:groupId/pin', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const groupId = String(req.params.groupId || '');
+    const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || (group.ownerId !== uid && !group.admins.includes(uid))) {
+      res.status(403).json({ error: 'Only group administrators can pin messages.' });
+      return;
+    }
+    group.pinnedMessageId = req.body?.messageId ? String(req.body.messageId) : null;
+    await persistDb();
+    const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
+    emitToUsers(memberUids, 'group:pin', { groupId, pinnedMessageId: group.pinnedMessageId });
+    res.json({ group: decorateGroupForViewer(group, uid) });
+  });
+
+  // =========================================================================
+  // PUBLIC CHANNELS (NO PRIVATE CHANNELS ALLOWED)
+  // =========================================================================
+
+  function syncChannelLastPost(channelId: string): void {
+    const channel = db.channels[channelId];
+    if (!channel) return;
+    const allPosts = db.channelPosts[channelId] || [];
+    if (allPosts.length === 0) return;
+    const active = allPosts.filter((p) => !p.deletedAt);
+    const latest = active[active.length - 1];
+    if (latest) {
+      channel.lastPostText =
+        latest.type === 'image' ? (latest.text ? `Photo: ${latest.text}` : 'Photo post') : latest.text.slice(0, 100);
+      channel.lastPostAt = latest.createdAt;
+    } else {
+      channel.lastPostText = 'No broadcasts yet';
+      channel.lastPostAt = channel.createdAt;
+    }
+  }
+
+  function decorateChannelForViewer(channel: Channel, uid?: string): Channel {
+    syncChannelLastPost(channel.channelId);
+    const subs = db.channelSubscribers[channel.channelId] || [];
+    const role = uid
+      ? channel.ownerId === uid
+        ? 'owner'
+        : channel.admins.includes(uid)
+          ? 'admin'
+          : null
+      : null;
+    return {
+      ...channel,
+      isSubscribed: uid ? subs.includes(uid) : false,
+      myRole: role,
+    };
+  }
+
+  router.get('/channels', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    const isOwner = req.user?.isOwner;
+    const list = Object.values(db.channels)
+      .filter((c) => !c.isBanned || isOwner)
+      .map((c) => decorateChannelForViewer(c, uid))
+      .sort((a, b) => b.lastPostAt - a.lastPostAt);
+    res.json({ channels: list });
+  });
+
+  router.post('/channels', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const name = String(req.body?.name || '').trim();
+    const username = String(req.body?.username || '').trim();
+    const description = String(req.body?.description || '').trim();
+    const photoURL = String(req.body?.photoURL || '').trim();
+
+    if (req.body?.isPrivate === true) {
+      res.status(400).json({ error: 'Private channels are not supported. All ChatBoat channels are public.' });
+      return;
+    }
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Channel name must be between 2 and 80 characters.' });
+      return;
+    }
+    const allowOwnerRule = Boolean(req.user!.isOwner);
+    if (!isValidEntityUsername(username, allowOwnerRule)) {
+      res.status(400).json({
+        error: allowOwnerRule
+          ? 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).'
+          : 'Channel username must be 6–24 characters using only letters, numbers, and underscores (_).',
+      });
+      return;
+    }
+    const lower = username.toLowerCase();
+    if (db.channelUsernameRegistry[lower]) {
+      res.status(409).json({ error: 'That channel username is already taken.' });
+      return;
+    }
+    if (photoURL && !isTrustedHostedImageUrl(photoURL)) {
+      res.status(400).json({ error: 'Channel pictures must use ChatBoat hosting.' });
+      return;
+    }
+
+    const now = Date.now();
+    const channelId = generateId('chn');
+    const channel: Channel = {
+      channelId,
+      userId: generateUniqueTenDigitEntityId(),
+      name,
+      username: lower,
+      usernameLowercase: lower,
+      description: description.slice(0, 400),
+      photoURL,
+      ownerId: uid,
+      admins: [uid],
+      subscriberCount: 1,
+      isVerified: false,
+      isOfficial: false,
+      isBanned: false,
+      pinnedPostId: null,
+      lastPostText: 'Channel created',
+      lastPostAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.channels[channelId] = channel;
+    db.channelUsernameRegistry[lower] = channelId;
+    db.channelSubscribers[channelId] = [uid];
+    db.channelPosts[channelId] = [];
+
+    await persistDb();
+    res.status(201).json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  router.get('/channels/by-username/:username', (req: AuthenticatedRequest, res) => {
+    const lower = String(req.params.username || '').trim().toLowerCase();
+    const channelId = db.channelUsernameRegistry[lower];
+    const channel = channelId ? db.channels[channelId] : undefined;
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.isBanned && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    res.json({ channel: decorateChannelForViewer(channel, req.user?.uid) });
+  });
+
+  router.get('/channels/:channelId', (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.isBanned && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    res.json({ channel: decorateChannelForViewer(channel, req.user?.uid) });
+  });
+
+  router.patch('/channels/:channelId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.isBanned) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.ownerId !== uid && !channel.admins.includes(uid)) {
+      res.status(403).json({ error: 'Only channel administrators can update settings.' });
+      return;
+    }
+    const { name, username, description, photoURL } = req.body || {};
+    if (name !== undefined) {
+      const clean = String(name).trim();
+      if (clean.length < 2 || clean.length > 80) {
+        res.status(400).json({ error: 'Channel name must be 2–80 characters.' });
+        return;
+      }
+      channel.name = clean;
+    }
+    if (username !== undefined) {
+      const cleanUsername = String(username).trim().replace(/^@/, '');
+      const lower = cleanUsername.toLowerCase();
+      if (lower !== channel.usernameLowercase) {
+        const allowOwnerRule = Boolean(req.user!.isOwner);
+        if (!isValidEntityUsername(cleanUsername, allowOwnerRule)) {
+          res.status(400).json({
+            error: allowOwnerRule
+              ? 'Channel username must be 4–24 characters using only letters, numbers, and underscores (_).'
+              : 'Channel username must be 6–24 characters using only letters, numbers, and underscores (_).',
+          });
+          return;
+        }
+        if (db.channelUsernameRegistry[lower] && db.channelUsernameRegistry[lower] !== channelId) {
+          res.status(409).json({ error: 'That channel username is already taken.' });
+          return;
+        }
+        delete db.channelUsernameRegistry[channel.usernameLowercase];
+        db.channelUsernameRegistry[lower] = channelId;
+        channel.username = lower;
+        channel.usernameLowercase = lower;
+      }
+    }
+    if (description !== undefined) channel.description = String(description).trim().slice(0, 400);
+    if (photoURL !== undefined) {
+      const clean = String(photoURL).trim();
+      if (clean && !isTrustedHostedImageUrl(clean)) {
+        res.status(400).json({ error: 'Channel pictures must use ChatBoat hosting.' });
+        return;
+      }
+      channel.photoURL = clean;
+    }
+    channel.updatedAt = Date.now();
+    await persistDb();
+    const subs = db.channelSubscribers[channelId] || [];
+    emitToUsers(subs, 'channel:updated', {
+      channelId,
+      name: channel.name,
+      username: channel.username,
+      description: channel.description,
+      photoURL: channel.photoURL,
+      updatedAt: channel.updatedAt,
+    });
+    res.json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  router.delete('/channels/:channelId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.ownerId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Only the channel owner can delete this channel.' });
+      return;
+    }
+    const subs = [...(db.channelSubscribers[channelId] || [])];
+    delete db.channelUsernameRegistry[channel.usernameLowercase];
+    delete db.channels[channelId];
+    delete db.channelSubscribers[channelId];
+    delete db.channelPosts[channelId];
+    await persistDb();
+    emitToUsers(subs, 'channel:deleted', { channelId });
+    res.json({ ok: true });
+  });
+
+  router.post('/channels/:channelId/subscribe', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.isBanned) {
+      res.status(404).json({ error: 'Channel not found or unavailable.' });
+      return;
+    }
+    const subs = db.channelSubscribers[channelId] || [];
+    if (!subs.includes(uid)) {
+      subs.push(uid);
+      db.channelSubscribers[channelId] = subs;
+      channel.subscriberCount = subs.length;
+
+      if (channel.ownerId !== uid) {
+        const notif = addNotification({
+          recipientId: channel.ownerId,
+          type: 'new_subscriber',
+          title: channel.name,
+          body: `${req.user!.displayName} (@${req.user!.username}) subscribed to your channel.`,
+          senderId: uid,
+          referenceId: channelId,
+          referenceType: 'channel',
+        });
+        if (notif) emitToUser(channel.ownerId, 'notification:new', notif);
+      }
+      await persistDb();
+    }
+    res.json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  router.delete('/channels/:channelId/subscribe', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.ownerId === uid) {
+      res.status(400).json({ error: 'Channel owners remain subscribed to their own channel.' });
+      return;
+    }
+    const subs = (db.channelSubscribers[channelId] || []).filter((id) => id !== uid);
+    db.channelSubscribers[channelId] = subs;
+    channel.subscriberCount = subs.length;
+    await persistDb();
+    res.json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  router.get('/channels/:channelId/admins', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const admins = channel.admins
+      .map((id) => db.users[id])
+      .filter(Boolean)
+      .map((u) => ({
+        ...toPublicUser(u, req.user!.uid),
+        isChannelOwner: u.uid === channel.ownerId,
+      }));
+    res.json({ admins });
+  });
+
+  router.post('/channels/:channelId/admins', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.ownerId !== uid) {
+      res.status(403).json({ error: 'Only the channel owner can add administrators.' });
+      return;
+    }
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const targetUid = db.usernameRegistry[username];
+    const target = targetUid ? db.users[targetUid] : undefined;
+    if (!target || target.isBanned) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (!channel.admins.includes(target.uid)) {
+      channel.admins.push(target.uid);
+      const subs = db.channelSubscribers[channelId] || [];
+      if (!subs.includes(target.uid)) {
+        subs.push(target.uid);
+        db.channelSubscribers[channelId] = subs;
+        channel.subscriberCount = subs.length;
+      }
+      await persistDb();
+    }
+    res.json({ ok: true, admins: channel.admins });
+  });
+
+  router.delete('/channels/:channelId/admins/:adminUid', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const adminUid = String(req.params.adminUid || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.ownerId !== uid) {
+      res.status(403).json({ error: 'Only the channel owner can remove administrators.' });
+      return;
+    }
+    if (adminUid === channel.ownerId) {
+      res.status(400).json({ error: 'Cannot remove channel owner.' });
+      return;
+    }
+    channel.admins = channel.admins.filter((a) => a !== adminUid);
+    await persistDb();
+    res.json({ ok: true, admins: channel.admins });
+  });
+
+  router.get('/channels/:channelId/posts', (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    if (channel.isBanned && !req.user?.isOwner) {
+      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+      return;
+    }
+    const before = Number(req.query.before || 0);
+    const limit = Math.min(Number(req.query.limit || 30), 100);
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    let all = (db.channelPosts[channelId] || []).filter((p) => {
+      if (p.deletedAt) return false;
+      if (q && !p.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (before > 0) all = all.filter((p) => p.createdAt < before);
+    const slice = all.slice(-limit).map((p) => serializeChannelPost(p, req.user?.uid));
+    res.json({
+      channel: decorateChannelForViewer(channel, req.user?.uid),
+      posts: slice,
+      hasMore: all.length > slice.length,
+    });
+  });
+
+  router.post('/channels/:channelId/posts/view', async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const channel = db.channels[channelId];
+    if (!channel || (channel.isBanned && !req.user?.isOwner)) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const postIds = Array.isArray(req.body?.postIds)
+      ? req.body.postIds.map((id: unknown) => String(id)).slice(0, 50)
+      : [];
+    if (postIds.length === 0) {
+      res.json({ viewCounts: {} });
+      return;
+    }
+
+    const viewerKey = req.user?.uid ? `u:${req.user.uid}` : `ip:${String(req.ip || 'anon')}`;
+    const posts = db.channelPosts[channelId] || [];
+    const viewCounts: Record<string, number> = {};
+    let changed = false;
+
+    for (const post of posts) {
+      if (post.deletedAt || !postIds.includes(post.postId)) continue;
+      if (!post.viewedBy) {
+        post.viewedBy = post.authorId ? [`u:${post.authorId}`] : [];
+      }
+      if (!post.viewedBy.includes(viewerKey)) {
+        post.viewedBy.push(viewerKey);
+        post.views = Math.max(post.views || 1, post.viewedBy.length);
+        changed = true;
+      } else if (!post.views) {
+        post.views = post.viewedBy.length;
+      }
+      viewCounts[post.postId] = post.views;
+    }
+
+    if (changed) {
+      await persistDb();
+      const subs = db.channelSubscribers[channelId] || [];
+      emitToUsers(subs, 'channel:posts:views', { channelId, viewCounts });
+    }
+
+    res.json({ viewCounts });
+  });
+
+  router.post('/channels/:channelId/posts', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.isBanned) {
+      res.status(404).json({ error: 'Channel unavailable.' });
+      return;
+    }
+    if (channel.ownerId !== uid && !channel.admins.includes(uid)) {
+      res.status(403).json({ error: 'Only channel owners and administrators can publish posts.' });
+      return;
+    }
+
+    const type = req.body?.type === 'image' ? 'image' : 'text';
+    const text = String(req.body?.text || '').trim();
+    const imageURL = String(req.body?.imageURL || '').trim();
+    const rawUrls = Array.isArray(req.body?.imageURLs) ? req.body.imageURLs : [];
+    const normalizedImages: string[] =
+      type === 'image'
+        ? rawUrls.length > 0
+          ? rawUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+          : imageURL
+            ? [imageURL]
+            : []
+        : [];
+
+    if (type === 'text' && (!text || text.length > 4000)) {
+      res.status(400).json({ error: 'Post text must be 1–4000 characters.' });
+      return;
+    }
+    if (type === 'image' && (normalizedImages.length === 0 || normalizedImages.length > 10 || !normalizedImages.every(isTrustedHostedImageUrl))) {
+      res.status(400).json({ error: 'Images must use ChatBoat hosting (max 10 photos).' });
+      return;
+    }
+
+    const now = Date.now();
+    const post: StoredChannelPost = {
+      postId: generateId('post'),
+      channelId,
+      authorId: uid,
+      type,
+      text,
+      imageURL: type === 'image' ? normalizedImages[0] : '',
+      imageURLs: type === 'image' ? normalizedImages : [],
+      reactions: {},
+      views: 1,
+      viewedBy: [`u:${uid}`],
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+    };
+
+    if (!db.channelPosts[channelId]) db.channelPosts[channelId] = [];
+    db.channelPosts[channelId].push(post);
+
+    const photoLabel = normalizedImages.length > 1 ? `${normalizedImages.length} Photos` : 'Photo';
+    channel.lastPostText = type === 'image' ? (text ? `${photoLabel}: ${text}` : `${photoLabel} post`) : text.slice(0, 100);
+    channel.lastPostAt = now;
+    channel.updatedAt = now;
+
+    const subs = db.channelSubscribers[channelId] || [];
+    for (const subUid of subs) {
+      if (subUid !== uid) {
+        const notif = addNotification({
+          recipientId: subUid,
+          type: 'channel_post',
+          title: channel.name,
+          body: channel.lastPostText,
+          senderId: uid,
+          referenceId: channelId,
+          referenceType: 'channel',
+        });
+        if (notif) emitToUser(subUid, 'notification:new', notif);
+      }
+    }
+
+    await persistDb();
+    const hydrated = serializeChannelPost(post, uid);
+    emitToUsers(subs, 'channel:post', { channelId, post: hydrated, channel });
+    res.status(201).json({ post: hydrated, channel });
+  });
+
+  router.patch('/channels/:channelId/posts/:postId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || (channel.ownerId !== uid && !channel.admins.includes(uid))) {
+      res.status(403).json({ error: 'Only channel administrators can edit posts.' });
+      return;
+    }
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text && post.type === 'text') {
+      res.status(400).json({ error: 'Post text cannot be empty.' });
+      return;
+    }
+    post.text = text.slice(0, 4000);
+    post.editedAt = Date.now();
+    syncChannelLastPost(channelId);
+    channel.updatedAt = Date.now();
+    await persistDb();
+    const subs = db.channelSubscribers[channelId] || [];
+    const hydrated = serializeChannelPost(post, uid);
+    emitToUsers(subs, 'channel:post:update', { channelId, post: hydrated });
+    res.json({ post: hydrated });
+  });
+
+  router.delete('/channels/:channelId/posts/:postId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || (channel.ownerId !== uid && !channel.admins.includes(uid))) {
+      res.status(403).json({ error: 'Only channel administrators can delete posts.' });
+      return;
+    }
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    post.deletedAt = Date.now();
+    if (channel.pinnedPostId === postId) channel.pinnedPostId = null;
+    syncChannelLastPost(channelId);
+    channel.updatedAt = Date.now();
+    await persistDb();
+    const subs = db.channelSubscribers[channelId] || [];
+    emitToUsers(subs, 'channel:post:delete', { channelId, postId });
+    res.json({ ok: true });
+  });
+
+  router.post('/channels/:channelId/posts/:postId/react', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const emoji = String(req.body?.emoji || '').trim();
+    const uid = req.user!.uid;
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
+    if (!post || !emoji || emoji.length > 12) {
+      res.status(400).json({ error: 'Invalid post or emoji.' });
+      return;
+    }
+    const existing = post.reactions[emoji] || [];
+    post.reactions[emoji] = existing.includes(uid) ? existing.filter((id) => id !== uid) : [...existing, uid];
+    if (post.reactions[emoji].length === 0) delete post.reactions[emoji];
+    await persistDb();
+    const subs = db.channelSubscribers[channelId] || [];
+    const hydrated = serializeChannelPost(post, uid);
+    emitToUsers(subs, 'channel:post:update', { channelId, post: hydrated });
+    res.json({ post: hydrated });
+  });
+
+  router.post('/channels/:channelId/pin', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || (channel.ownerId !== uid && !channel.admins.includes(uid))) {
+      res.status(403).json({ error: 'Only channel administrators can pin posts.' });
+      return;
+    }
+    channel.pinnedPostId = req.body?.postId ? String(req.body.postId) : null;
+    await persistDb();
+    res.json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  // =========================================================================
+  // GLOBAL SEARCH (PRIVATE GROUPS STRICTLY EXCLUDED)
+  // =========================================================================
+
+  router.get('/search', (req: AuthenticatedRequest, res) => {
+    const rawQ = String(req.query.q || '').trim().toLowerCase().replace(/^@+/, '');
+    const category = String(req.query.category || 'all').toLowerCase();
+    const viewerUid = req.user?.uid;
+
+    if (!rawQ) {
+      return res.json({ people: [], groups: [], channels: [] });
+    }
+
+    const people =
+      category === 'all' || category === 'people'
+        ? Object.values(db.users)
+            .filter((u) => {
+              if (u.isBanned) return false;
+              if (viewerUid && u.uid === viewerUid) return false;
+              return (
+                u.usernameLowercase.includes(rawQ) ||
+                u.displayName.toLowerCase().includes(rawQ) ||
+                u.uid.toLowerCase() === rawQ ||
+                (u.userId && u.userId === rawQ)
+              );
+            })
+            .sort((a, b) => {
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
+              if (aExact !== bExact) return bExact - aExact;
+              return Number(b.isVerified) - Number(a.isVerified);
+            })
+            .slice(0, 25)
+            .map((u) => toPublicUser(u, viewerUid))
+        : [];
+
+    // CRITICAL: Private groups MUST NEVER appear in public global search
+    const groups =
+      category === 'all' || category === 'groups'
+        ? Object.values(db.groups)
+            .filter((g) => {
+              if (g.isBanned || g.isPrivate) return false;
+              return (
+                g.usernameLowercase.includes(rawQ) ||
+                g.name.toLowerCase().includes(rawQ) ||
+                g.groupId.toLowerCase() === rawQ ||
+                (g.userId && g.userId === rawQ)
+              );
+            })
+            .sort((a, b) => {
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
+              if (aExact !== bExact) return bExact - aExact;
+              return b.membersCount - a.membersCount;
+            })
+            .slice(0, 25)
+            .map((g) => decorateGroupForViewer(g, viewerUid))
+        : [];
+
+    const channels =
+      category === 'all' || category === 'channels'
+        ? Object.values(db.channels)
+            .filter((c) => {
+              if (c.isBanned) return false;
+              return (
+                c.usernameLowercase.includes(rawQ) ||
+                c.name.toLowerCase().includes(rawQ) ||
+                c.channelId.toLowerCase() === rawQ ||
+                (c.userId && c.userId === rawQ)
+              );
+            })
+            .sort((a, b) => {
+              const aExact = a.usernameLowercase === rawQ || a.userId === rawQ ? 1 : 0;
+              const bExact = b.usernameLowercase === rawQ || b.userId === rawQ ? 1 : 0;
+              if (aExact !== bExact) return bExact - aExact;
+              return b.subscriberCount - a.subscriberCount;
+            })
+            .slice(0, 25)
+            .map((c) => decorateChannelForViewer(c, viewerUid))
+        : [];
+
+    res.json({ people, groups, channels });
+  });
+
+  // =========================================================================
+  // NOTIFICATIONS & REPORTS
+  // =========================================================================
+
+  router.get('/notifications', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const fullList = db.notifications[req.user!.uid] || [];
+    const unreadCount = fullList.filter((n) => !n.read).length;
+    const unreadOnly = req.query.unreadOnly === '1' || req.query.unreadOnly === 'true';
+    const sinceTs = Number(req.query.since || 0);
+    let list = fullList;
+    if (unreadOnly) {
+      list = list.filter((n) => !n.read);
+    }
+    if (Number.isFinite(sinceTs) && sinceTs > 0) {
+      list = list.filter((n) => n.createdAt > sinceTs);
+    }
+    res.json({ notifications: list, unreadCount });
+  });
+
+  router.post('/notifications/:notificationId/read', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const list = db.notifications[req.user!.uid] || [];
+    const target = list.find((n) => n.notificationId === req.params.notificationId);
+    if (target) {
+      target.read = true;
+      await persistDb();
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/notifications/read-all', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const list = db.notifications[req.user!.uid] || [];
+    for (const n of list) n.read = true;
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.delete('/notifications', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    db.notifications[req.user!.uid] = [];
+    await persistDb();
+    res.json({ ok: true });
+  });
+
+  router.post('/reports', requireVerified, async (req: AuthenticatedRequest, res) => {
+    if (!checkRateLimit(`rep:${req.user!.uid}`, 10, 60 * 60 * 1000)) {
+      res.status(429).json({ error: 'Report rate limit reached.' });
+      return;
+    }
+    const targetType = req.body?.targetType as 'user' | 'group' | 'channel';
+    const targetId = String(req.body?.targetId || '');
+    const reason = String(req.body?.reason || '').trim();
+    const details = String(req.body?.details || '').trim();
+
+    if (!['user', 'group', 'channel'].includes(targetType) || !targetId || !reason) {
+      res.status(400).json({ error: 'Report type, target, and reason are required.' });
+      return;
+    }
+
+    let targetLabel = targetId;
+    if (targetType === 'user' && db.users[targetId]) targetLabel = `@${db.users[targetId].username}`;
+    if (targetType === 'group' && db.groups[targetId]) {
+      const g = db.groups[targetId];
+      targetLabel = g.username ? `@${g.username}` : g.name;
+    }
+    if (targetType === 'channel' && db.channels[targetId]) targetLabel = `@${db.channels[targetId].username}`;
+
+    db.reports.unshift({
+      reportId: generateId('rep'),
+      reporterId: req.user!.uid,
+      targetType,
+      targetId,
+      targetLabel,
+      reason: reason.slice(0, 120),
+      details: details.slice(0, 500),
+      status: 'open',
+      createdAt: Date.now(),
+    });
+    await persistDb();
+    res.status(201).json({ ok: true });
+  });
+
+  // =========================================================================
+  // OWNER ADMIN PANEL (STRICT SERVER-SIDE AUTHORIZATION)
+  // =========================================================================
+
+  router.get('/admin/stats', requireOwner, (_req, res) => {
+    const users = Object.values(db.users);
+    const groups = Object.values(db.groups);
+    const channels = Object.values(db.channels);
+    const totalMessages =
+      Object.values(db.messages).reduce((s, l) => s + l.length, 0) +
+      Object.values(db.groupMessages).reduce((s, l) => s + l.length, 0) +
+      Object.values(db.channelPosts).reduce((s, l) => s + l.length, 0);
+    const now = Date.now();
+    const virtualNumbersCount = Object.values(db.virtualNumbers || {}).filter((v) => v.status !== 'revoked').length;
+    const activeOtpsCount = Object.values(db.unknownNumberOtps || {}).filter(
+      (o) => !o.used && o.expiresAt > now
+    ).length;
+
+    res.json({
+      stats: {
+        totalUsers: users.length,
+        activeUsers: users.filter((u) => !u.isBanned).length,
+        totalGroups: groups.length,
+        totalChannels: channels.length,
+        totalMessages,
+        bannedUsers: users.filter((u) => u.isBanned).length,
+        bannedGroupsAndChannels:
+          groups.filter((g) => g.isBanned).length + channels.filter((c) => c.isBanned).length,
+        openReports: db.reports.filter((r) => r.status === 'open').length,
+        apkDownloadUrl: db.apkDownloadUrl || '',
+        virtualNumbersCount,
+        activeOtpsCount,
+      },
+    });
+  });
+
+  router.get('/admin/virtual-numbers', requireOwner, (_req, res) => {
+    ensureUserIdentityMigrations();
+    const now = Date.now();
+    const virtualNumbers = Object.values(db.virtualNumbers || {})
+      .filter((v) => v.status !== 'revoked')
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const otps = Object.values(db.unknownNumberOtps || {})
+      .filter((o) => now - o.createdAt <= 24 * 60 * 60 * 1000)
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    res.json({
+      ownerNumber: OWNER_PHONE_FORMATTED,
+      virtualNumbers,
+      otps,
+    });
+  });
+
+  router.post('/admin/virtual-numbers', requireOwner, async (req: AuthenticatedRequest, res) => {
+    ensureUserIdentityMigrations();
+    const rawLocalDigits = String(req.body?.localDigits || '').replace(/\D/g, '');
+    const note = String(req.body?.note || '').trim().slice(0, 80);
+    const randomMode = Boolean(req.body?.random) || !rawLocalDigits;
+    const count = randomMode ? Math.min(Math.max(Number(req.body?.count) || 1, 1), 10) : 1;
+
+    const created: VirtualNumberRecord[] = [];
+    const now = Date.now();
+
+    if (!randomMode) {
+      const parsed = parsePhoneInput(UNKNOWN_COUNTRY_CODE, rawLocalDigits);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      if (parsed.normalized === OWNER_PHONE_NORMALIZED) {
+        res.status(400).json({ error: '+888 000 000 is already permanently reserved for the Owner.' });
+        return;
+      }
+      if (db.phoneRegistry[parsed.normalized]) {
+        res.status(409).json({ error: `${parsed.formatted} is already claimed by an existing user.` });
+        return;
+      }
+      const existing = db.virtualNumbers[parsed.normalized];
+      if (existing && existing.status !== 'revoked') {
+        res.status(409).json({ error: `${parsed.formatted} already exists (${existing.status}).` });
+        return;
+      }
+
+      const rec: VirtualNumberRecord = {
+        numberNormalized: parsed.normalized,
+        formattedNumber: parsed.formatted,
+        note,
+        status: 'available',
+        createdBy: req.user!.uid,
+        createdAt: now,
+        assignedToUid: null,
+        assignedAt: null,
+      };
+      db.virtualNumbers[parsed.normalized] = rec;
+      created.push(rec);
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        let local = '';
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          const code = generateSixDigitOtp();
+          const norm = `${UNKNOWN_COUNTRY_CODE}${code}`;
+          if (
+            norm !== OWNER_PHONE_NORMALIZED &&
+            !db.phoneRegistry[norm] &&
+            (!db.virtualNumbers[norm] || db.virtualNumbers[norm].status === 'revoked')
+          ) {
+            local = code;
+            break;
+          }
+        }
+        if (!local) continue;
+        const norm = `${UNKNOWN_COUNTRY_CODE}${local}`;
+        const formatted = `${UNKNOWN_COUNTRY_CODE} ${formatUnknownLocalDigits(local)}`;
+        const rec: VirtualNumberRecord = {
+          numberNormalized: norm,
+          formattedNumber: formatted,
+          note,
+          status: 'available',
+          createdBy: req.user!.uid,
+          createdAt: now + i,
+          assignedToUid: null,
+          assignedAt: null,
+        };
+        db.virtualNumbers[norm] = rec;
+        created.push(rec);
+      }
+    }
+
+    if (created.length === 0) {
+      res.status(500).json({ error: 'Could not generate a unique +888 number. Please retry.' });
+      return;
+    }
+
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'VIRTUAL_NUMBER_CREATED',
+      targetType: 'system',
+      targetId: created.map((c) => c.numberNormalized).join(','),
+      targetLabel: created.map((c) => c.formattedNumber).join(', '),
+      details: `Issued ${created.length} Unknown Country (+888) number(s)${note ? ` (${note})` : ''}`,
+    });
+
+    await persistDb();
+    res.status(201).json({ created });
+  });
+
+  router.delete('/admin/virtual-numbers/:numberNormalized', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const key = decodeURIComponent(String(req.params.numberNormalized || ''));
+    const rec = db.virtualNumbers[key];
+    if (!rec) {
+      res.status(404).json({ error: 'Number not found.' });
+      return;
+    }
+
+    const now = Date.now();
+    const affectedUid = rec.assignedToUid || (db.phoneRegistry[key] === key ? null : db.phoneRegistry[key]) || null;
+    const affectedUser = affectedUid ? db.users[affectedUid] : undefined;
+    const wasUsed = rec.status === 'used' || Boolean(affectedUser);
+    const formatted = rec.formattedNumber;
+
+    if (db.phoneRegistry[key]) {
+      delete db.phoneRegistry[key];
+    }
+
+    let removedFromUsername: string | null = rec.assignedUsername || null;
+    if (affectedUser) {
+      removedFromUsername = affectedUser.username;
+      if (affectedUser.phoneNormalized === key) {
+        affectedUser.phoneCountryCode = '';
+        affectedUser.phoneNumber = '';
+        affectedUser.phoneNormalized = '';
+        affectedUser.updatedAt = now;
+      }
+
+      const noticeTitle = 'Unknown Country (+888) Number Removed';
+      const noticeBody = `Your Unknown Country number ${formatted} has been deleted by the ChatBoat administrator and removed from your account. You can add a new phone number anytime in Settings.`;
+
+      sendOfficialMessage(affectedUser.uid, noticeTitle, noticeBody);
+
+      const notif = addNotification({
+        recipientId: affectedUser.uid,
+        type: 'admin_notice',
+        title: noticeTitle,
+        body: noticeBody,
+        senderId: CB_NOTIFICATIONS_BOT_UID,
+        referenceId: affectedUser.uid,
+        referenceType: 'profile',
+      });
+      if (notif) {
+        emitToUser(affectedUser.uid, 'notification:new', notif);
+      }
+
+      emitToUsers(Object.keys(db.users), 'user:updated', {
+        user: toPublicUser(affectedUser),
+      });
+    }
+
+    for (const otp of Object.values(db.unknownNumberOtps || {})) {
+      if (otp.phoneNormalized === key && !otp.used) {
+        otp.used = true;
+      }
+    }
+
+    delete db.virtualNumbers[key];
+
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'VIRTUAL_NUMBER_DELETED',
+      targetType: affectedUser ? 'user' : 'system',
+      targetId: affectedUser ? affectedUser.uid : key,
+      targetLabel: formatted,
+      details: affectedUser
+        ? `Deleted used +888 number ${formatted} and removed it from @${affectedUser.username}`
+        : `Deleted unused +888 number ${formatted}`,
+    });
+
+    await persistDb();
+    res.json({
+      ok: true,
+      wasUsed,
+      removedFromUsername,
+    });
+  });
+
+  router.delete('/admin/virtual-numbers/otps/:otpId', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const otpId = String(req.params.otpId || '');
+    if (db.unknownNumberOtps?.[otpId]) {
+      delete db.unknownNumberOtps[otpId];
+      await persistDb();
+    }
+    res.json({ ok: true });
+  });
+
+  router.patch('/admin/apk-link', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const raw = typeof req.body?.apkDownloadUrl === 'string' ? req.body.apkDownloadUrl.trim() : '';
+    if (raw.length > 0) {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        res.status(400).json({ error: 'Please enter a valid http:// or https:// APK link.' });
+        return;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        res.status(400).json({ error: 'APK download link must start with http:// or https://.' });
+        return;
+      }
+    }
+
+    const previous = db.apkDownloadUrl || '';
+    if (raw !== previous) {
+      db.apkDownloadUrl = raw;
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: 'APK_LINK_UPDATED',
+        targetType: 'system',
+        targetId: 'apk_download',
+        targetLabel: 'APK Download Link',
+        details: raw ? `Set APK download URL to ${raw}` : 'Cleared APK download URL',
+      });
+      await persistDb();
+    }
+
+    res.json({ apkDownloadUrl: db.apkDownloadUrl || '' });
+  });
+
+  router.get('/admin/owner-messaging', requireOwner, (_req, res) => {
+    res.json({
+      ownerMessageSetting: db.ownerMessageSetting || 'everyone',
+      ownerAllowedUsernames: db.ownerAllowedUsernames || [],
+    });
+  });
+
+  router.patch('/admin/owner-messaging', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const { ownerMessageSetting, ownerAllowedUsernames } = req.body || {};
+    if (ownerMessageSetting && ['everyone', 'verified_only', 'selected_only'].includes(ownerMessageSetting)) {
+      db.ownerMessageSetting = ownerMessageSetting;
+    }
+    if (Array.isArray(ownerAllowedUsernames)) {
+      db.ownerAllowedUsernames = ownerAllowedUsernames
+        .map((u) => String(u || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter((u) => u.length > 0);
+    }
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'OWNER_MESSAGING_SETTING_UPDATED',
+      targetType: 'system',
+      targetId: 'owner_messaging',
+      targetLabel: 'Owner Messaging Settings',
+      details: `Setting: ${db.ownerMessageSetting}, Allowed users: ${(db.ownerAllowedUsernames || []).join(', ') || 'none'}`,
+    });
+    await persistDb();
+    res.json({
+      ownerMessageSetting: db.ownerMessageSetting || 'everyone',
+      ownerAllowedUsernames: db.ownerAllowedUsernames || [],
+    });
+  });
+
+  router.get('/admin/users', requireOwner, (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = Object.values(db.users)
+      .filter(
+        (u) =>
+          !q ||
+          u.usernameLowercase.includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.emailLowercase.includes(q) ||
+          (u.userId && u.userId.includes(q)) ||
+          (u.phoneNumber && u.phoneNumber.toLowerCase().includes(q))
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((u) => toPrivateUser(u));
+    res.json({ users: list });
+  });
+
+  router.patch('/admin/users/:uid', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const targetUid = String(req.params.uid || '');
+    const target = db.users[targetUid];
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const { isBanned, isVerified, isOfficial, username, displayName, bio, photoURL } = req.body || {};
+    const changes: string[] = [];
+
+    if (!target.isBot && (displayName !== undefined || bio !== undefined || photoURL !== undefined)) {
+      res.status(403).json({ error: 'Only official bot information can be edited from this endpoint.' });
+      return;
+    }
+
+    if (target.isBot) {
+      if (displayName !== undefined) {
+        const cleanName = String(displayName).trim();
+        if (cleanName.length < 2 || cleanName.length > 60) {
+          res.status(400).json({ error: 'Bot name must be 2–60 characters.' });
+          return;
+        }
+        if (cleanName !== target.displayName) {
+          target.displayName = cleanName;
+          changes.push(`updated bot name to "${cleanName}"`);
+        }
+      }
+      if (bio !== undefined) {
+        const cleanBio = String(bio).trim().slice(0, 240);
+        if (cleanBio !== target.bio) {
+          target.bio = cleanBio;
+          changes.push('updated bot bio');
+        }
+      }
+      if (photoURL !== undefined) {
+        const cleanPhoto = String(photoURL).trim();
+        if (cleanPhoto && !isTrustedHostedImageUrl(cleanPhoto)) {
+          res.status(400).json({ error: 'Bot picture must use ChatBoat hosting.' });
+          return;
+        }
+        if (cleanPhoto !== target.photoURL) {
+          target.photoURL = cleanPhoto;
+          changes.push(cleanPhoto ? 'updated bot picture' : 'removed bot picture');
+        }
+      }
+    }
+
+    if (username !== undefined) {
+      const cleanUsername = String(username).trim().replace(/^@/, '');
+      const lower = cleanUsername.toLowerCase();
+      if (lower !== target.usernameLowercase) {
+        if (!isValidOwnerUsername(cleanUsername)) {
+          res.status(400).json({
+            error: 'Username must be 4–32 characters using only letters, numbers, and underscores (_).',
+          });
+          return;
+        }
+        if (db.usernameRegistry[lower] && db.usernameRegistry[lower] !== target.uid) {
+          res.status(409).json({ error: 'That username is already taken.' });
+          return;
+        }
+        const prev = target.username;
+        delete db.usernameRegistry[target.usernameLowercase];
+        db.usernameRegistry[lower] = target.uid;
+        target.username = lower;
+        target.usernameLowercase = lower;
+        changes.push(`changed username @${prev} -> @${lower}`);
+        if (!target.isBot && target.uid !== req.user!.uid) {
+          sendOfficialMessage(
+            target.uid,
+            'Username Updated',
+            `The platform owner updated your username to @${lower}.`
+          );
+        }
+      }
+    }
+
+    if (typeof isBanned === 'boolean' && isBanned !== target.isBanned) {
+      if (target.isBot) {
+        res.status(400).json({ error: 'Official system bots cannot be banned.' });
+        return;
+      }
+      if (target.uid === req.user!.uid) {
+        res.status(400).json({ error: 'Owner cannot ban their own account.' });
+        return;
+      }
+      target.isBanned = isBanned;
+      changes.push(isBanned ? 'banned account' : 'unbanned account');
+      if (isBanned) {
+        target.isOnline = false;
+        disconnectUserSockets(target.uid, 'ACCOUNT_BANNED');
+      } else {
+        sendOfficialMessage(
+          target.uid,
+          'Account Reinstated',
+          'Your ChatBoat account access has been restored by an administrator.'
+        );
+      }
+    }
+
+    if (typeof isVerified === 'boolean' && isVerified !== target.isVerified) {
+      target.isVerified = isVerified;
+      changes.push(isVerified ? 'granted Verified badge' : 'removed Verified badge');
+      if (!target.isBot) {
+        sendOfficialMessage(
+          target.uid,
+          isVerified ? 'Verified Badge Granted' : 'Verified Badge Updated',
+          isVerified
+            ? 'Congratulations! Your profile has been verified on ChatBoat.'
+            : 'Your verified badge status was updated by an administrator.'
+        );
+      }
+    }
+
+    if (typeof isOfficial === 'boolean' && isOfficial !== target.isOfficial) {
+      target.isOfficial = isOfficial;
+      changes.push(isOfficial ? 'granted Official badge' : 'removed Official badge');
+      if (!target.isBot) {
+        sendOfficialMessage(
+          target.uid,
+          isOfficial ? 'Official Status Granted' : 'Official Status Updated',
+          isOfficial
+            ? 'Your account now carries the Official ChatBoat designation.'
+            : 'Your official designation was updated by an administrator.'
+        );
+      }
+    }
+
+    if (changes.length > 0) {
+      target.updatedAt = Date.now();
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: target.isBot ? 'BOT_MODERATION' : 'USER_MODERATION',
+        targetType: 'user',
+        targetId: target.uid,
+        targetLabel: `@${target.username}`,
+        details: changes.join(', '),
+      });
+      await persistDb();
+      emitToUsers(Object.keys(db.users), 'user:updated', {
+        user: toPublicUser(target),
+      });
+    }
+
+    res.json({ user: toPrivateUser(target), publicUser: toPublicUser(target, req.user!.uid) });
+  });
+
+  router.get('/admin/groups', requireOwner, (req: AuthenticatedRequest, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = Object.values(db.groups)
+      .filter(
+        (g) =>
+          !q ||
+          g.usernameLowercase.includes(q) ||
+          g.name.toLowerCase().includes(q) ||
+          (g.userId && g.userId.includes(q))
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((g) => ({
+        ...g,
+        owner: db.users[g.ownerId] ? toPublicUser(db.users[g.ownerId], req.user!.uid) : null,
+      }));
+    res.json({ groups: list });
+  });
+
+  router.patch('/admin/groups/:groupId', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const group = db.groups[String(req.params.groupId || '')];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    const { isBanned, isVerified, isOfficial } = req.body || {};
+    const changes: string[] = [];
+
+    if (typeof isBanned === 'boolean' && isBanned !== group.isBanned) {
+      group.isBanned = isBanned;
+      changes.push(isBanned ? 'banned group' : 'unbanned group');
+    }
+    if (typeof isVerified === 'boolean' && isVerified !== group.isVerified) {
+      group.isVerified = isVerified;
+      changes.push(isVerified ? 'granted Verified badge' : 'removed Verified badge');
+    }
+    if (typeof isOfficial === 'boolean' && isOfficial !== group.isOfficial) {
+      group.isOfficial = isOfficial;
+      changes.push(isOfficial ? 'granted Official badge' : 'removed Official badge');
+    }
+
+    if (changes.length > 0) {
+      group.updatedAt = Date.now();
+      const groupLabel = group.username ? `@${group.username}` : group.name;
+      sendOfficialMessage(
+        group.ownerId,
+        `Group Moderation: ${group.name}`,
+        `Platform administration updated ${groupLabel}: ${changes.join(', ')}.`
+      );
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: 'GROUP_MODERATION',
+        targetType: 'group',
+        targetId: group.groupId,
+        targetLabel: groupLabel,
+        details: changes.join(', '),
+      });
+      await persistDb();
+    }
+
+    res.json({ group });
+  });
+
+  router.get('/admin/channels', requireOwner, (req: AuthenticatedRequest, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = Object.values(db.channels)
+      .filter(
+        (c) =>
+          !q ||
+          c.usernameLowercase.includes(q) ||
+          c.name.toLowerCase().includes(q) ||
+          (c.userId && c.userId.includes(q))
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((c) => ({
+        ...c,
+        owner: db.users[c.ownerId] ? toPublicUser(db.users[c.ownerId], req.user!.uid) : null,
+      }));
+    res.json({ channels: list });
+  });
+
+  router.patch('/admin/channels/:channelId', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const channel = db.channels[String(req.params.channelId || '')];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const { isBanned, isVerified, isOfficial } = req.body || {};
+    const changes: string[] = [];
+
+    if (typeof isBanned === 'boolean' && isBanned !== channel.isBanned) {
+      channel.isBanned = isBanned;
+      changes.push(isBanned ? 'banned channel' : 'unbanned channel');
+    }
+    if (typeof isVerified === 'boolean' && isVerified !== channel.isVerified) {
+      channel.isVerified = isVerified;
+      changes.push(isVerified ? 'granted Verified badge' : 'removed Verified badge');
+    }
+    if (typeof isOfficial === 'boolean' && isOfficial !== channel.isOfficial) {
+      channel.isOfficial = isOfficial;
+      changes.push(isOfficial ? 'granted Official badge' : 'removed Official badge');
+    }
+
+    if (changes.length > 0) {
+      channel.updatedAt = Date.now();
+      sendOfficialMessage(
+        channel.ownerId,
+        `Channel Moderation: ${channel.name}`,
+        `Platform administration updated @${channel.username}: ${changes.join(', ')}.`
+      );
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: 'CHANNEL_MODERATION',
+        targetType: 'channel',
+        targetId: channel.channelId,
+        targetLabel: `@${channel.username}`,
+        details: changes.join(', '),
+      });
+      await persistDb();
+    }
+
+    res.json({ channel });
+  });
+
+  router.get('/admin/reports', requireOwner, (_req, res) => {
+    const enrichedReports = db.reports.map((r) => {
+      const reporter = db.users[r.reporterId];
+      return {
+        ...r,
+        reporterName: reporter?.displayName || 'Unknown User',
+        reporterUsername: reporter?.username || r.reporterId,
+      };
+    });
+
+    const groupedMap = new Map<
+      string,
+      {
+        targetId: string;
+        user: ReturnType<typeof toPublicUser> | null;
+        targetLabel: string;
+        isBanned: boolean;
+        totalReports: number;
+        openReports: number;
+        latestReportAt: number;
+        reasonMap: Map<string, number>;
+        reports: typeof enrichedReports;
+      }
+    >();
+
+    for (const rep of enrichedReports) {
+      if (rep.targetType !== 'user') continue;
+      let group = groupedMap.get(rep.targetId);
+      if (!group) {
+        const targetUser = db.users[rep.targetId];
+        group = {
+          targetId: rep.targetId,
+          user: targetUser ? toPublicUser(targetUser) : null,
+          targetLabel: targetUser ? `@${targetUser.username}` : rep.targetLabel,
+          isBanned: Boolean(targetUser?.isBanned),
+          totalReports: 0,
+          openReports: 0,
+          latestReportAt: rep.createdAt,
+          reasonMap: new Map<string, number>(),
+          reports: [],
+        };
+        groupedMap.set(rep.targetId, group);
+      }
+      group.totalReports += 1;
+      if (rep.status === 'open') group.openReports += 1;
+      if (rep.createdAt > group.latestReportAt) group.latestReportAt = rep.createdAt;
+      group.reasonMap.set(rep.reason, (group.reasonMap.get(rep.reason) || 0) + 1);
+      group.reports.push(rep);
+    }
+
+    const reportedUsers = Array.from(groupedMap.values())
+      .map(({ reasonMap, reports, ...rest }) => ({
+        ...rest,
+        reports: reports.sort((a, b) => b.createdAt - a.createdAt),
+        reasonCounts: Array.from(reasonMap.entries())
+          .map(([reason, count]) => ({ reason, count }))
+          .sort((a, b) => b.count - a.count),
+      }))
+      .sort((a, b) => {
+        if (b.openReports !== a.openReports) return b.openReports - a.openReports;
+        return b.latestReportAt - a.latestReportAt;
+      });
+
+    res.json({ reports: enrichedReports, reportedUsers });
+  });
+
+  router.patch('/admin/reports/:reportId', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const report = db.reports.find((r) => r.reportId === req.params.reportId);
+    if (!report) {
+      res.status(404).json({ error: 'Report not found.' });
+      return;
+    }
+    const status = req.body?.status;
+    if (['open', 'reviewed', 'dismissed'].includes(status)) {
+      report.status = status;
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: 'REPORT_UPDATE',
+        targetType: report.targetType,
+        targetId: report.targetId,
+        targetLabel: report.targetLabel,
+        details: `Marked report as ${status}`,
+      });
+      await persistDb();
+    }
+    res.json({ report });
+  });
+
+  router.get('/admin/logs', requireOwner, (_req, res) => {
+    res.json({ logs: db.adminLogs });
+  });
+
+  // =========================================================================
+  // STORIES (Photo + Caption Only, 24h TTL)
+  // =========================================================================
+
+  function serializeStory(story: StoredStory, viewerUid: string): StoryItem {
+    const viewerIds = Object.keys(story.viewedBy || {}).filter((id) => id !== story.authorId);
+    const viewedByMe =
+      story.authorId === viewerUid ? true : Boolean(story.viewedBy && story.viewedBy[viewerUid]);
+    const likerIds = Object.keys(story.likedBy || {});
+    const likedByMe = Boolean(story.likedBy && story.likedBy[viewerUid]);
+    return {
+      storyId: story.storyId,
+      authorId: story.authorId,
+      imageURL: story.imageURL,
+      caption: story.caption,
+      createdAt: story.createdAt,
+      expiresAt: story.expiresAt,
+      viewsCount: viewerIds.length,
+      viewedByMe,
+      likesCount: likerIds.length,
+      likedByMe,
+    };
+  }
+
+  function findActiveStoryById(storyId: string, now = Date.now()): StoredStory | null {
+    if (!db.stories) db.stories = {};
+    for (const authorId of Object.keys(db.stories)) {
+      const list = getActiveStoriesForUser(authorId, now);
+      const found = list.find((s) => s.storyId === storyId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  router.get('/stories', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const now = Date.now();
+    const pruned = pruneAllExpiredStories(now);
+    if (pruned) {
+      await persistDb();
+    }
+
+    const myRaw = getActiveStoriesForUser(uid, now);
+    const myStories = myRaw.map((s) => serializeStory(s, uid));
+
+    const contactUids = new Set<string>();
+    for (const chat of Object.values(db.chats)) {
+      if (chat.participants.includes(uid) && !chat.deletedFor[uid]) {
+        for (const p of chat.participants) {
+          if (p !== uid) contactUids.add(p);
+        }
+      }
+    }
+
+    const feed: StoryFeedGroup[] = [];
+    for (const authorId of Object.keys(db.stories || {})) {
+      if (authorId === uid) continue;
+      if (!contactUids.has(authorId)) continue;
+      const author = db.users[authorId];
+      if (!author || author.isBanned || author.isBot || author.isNonRepliable) continue;
+      if (isUserBlockedEitherWay(uid, authorId)) continue;
+
+      const rawList = getActiveStoriesForUser(authorId, now);
+      if (rawList.length === 0) continue;
+
+      const stories = rawList.map((s) => serializeStory(s, uid));
+      const hasUnviewed = stories.some((s) => !s.viewedByMe);
+      const latestAt = stories[stories.length - 1].createdAt;
+
+      feed.push({
+        authorId,
+        author: toPublicUser(author, uid),
+        stories,
+        hasUnviewed,
+        latestAt,
+      });
+    }
+
+    feed.sort((a, b) => {
+      if (a.hasUnviewed !== b.hasUnviewed) return a.hasUnviewed ? -1 : 1;
+      return b.latestAt - a.latestAt;
+    });
+
+    res.json({ myStories, feed });
+  });
+
+  router.get('/users/:uid/stories', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const targetUid = String(req.params.uid || '').trim();
+    const target = db.users[targetUid];
+    if (!target || target.isBanned || target.isBot || target.isNonRepliable) {
+      res.json({ stories: [] });
+      return;
+    }
+    if (viewerUid !== targetUid && isUserBlockedEitherWay(viewerUid, targetUid)) {
+      res.json({ stories: [] });
+      return;
+    }
+    const stories = getActiveStoriesForUser(targetUid, Date.now()).map((s) =>
+      serializeStory(s, viewerUid)
+    );
+    res.json({ stories, author: toPublicUser(target, viewerUid) });
+  });
+
+  router.post('/stories', requireVerified, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const imageURL = typeof req.body?.imageURL === 'string' ? req.body.imageURL.trim() : '';
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 500) : '';
+
+    if (!imageURL) {
+      res.status(400).json({ error: 'Please select a photo for your story.' });
+      return;
+    }
+    if (!isTrustedHostedImageUrl(imageURL)) {
+      res.status(400).json({ error: 'Invalid uploaded story photo URL.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneAllExpiredStories(now);
+
+    const story: StoredStory = {
+      storyId: generateId('sty'),
+      authorId: uid,
+      imageURL,
+      caption,
+      createdAt: now,
+      expiresAt: now + STORY_TTL_MS,
+      viewedBy: {},
+      likedBy: {},
+    };
+
+    if (!db.stories) db.stories = {};
+    if (!db.stories[uid]) db.stories[uid] = [];
+    db.stories[uid].push(story);
+
+    await persistDb();
+
+    const recipients = Object.values(db.users)
+      .filter((u) => !u.isBanned && !u.isBot && !isUserBlockedEitherWay(uid, u.uid))
+      .map((u) => u.uid);
+    emitToUsers(recipients, 'story:updated', { authorId: uid, storyId: story.storyId });
+
+    res.status(201).json({ story: serializeStory(story, uid) });
+  });
+
+  router.post('/stories/:storyId/view', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (viewerUid !== story.authorId && isUserBlockedEitherWay(viewerUid, story.authorId)) {
+      res.status(403).json({ error: 'Cannot view this story.' });
+      return;
+    }
+
+    if (!story.viewedBy) story.viewedBy = {};
+    let recordedNewView = false;
+    if (viewerUid !== story.authorId && !story.viewedBy[viewerUid]) {
+      story.viewedBy[viewerUid] = Date.now();
+      recordedNewView = true;
+      await persistDb();
+      emitToUser(story.authorId, 'story:updated', {
+        authorId: story.authorId,
+        storyId: story.storyId,
+      });
+    }
+
+    const viewsCount = Object.keys(story.viewedBy).filter((id) => id !== story.authorId).length;
+    res.json({ viewsCount, viewedByMe: true, recordedNewView });
+  });
+
+  router.post('/stories/:storyId/like', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const viewerUid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (viewerUid !== story.authorId && isUserBlockedEitherWay(viewerUid, story.authorId)) {
+      res.status(403).json({ error: 'Cannot react to this story.' });
+      return;
+    }
+
+    if (!story.likedBy) story.likedBy = {};
+    let likedByMe = false;
+    if (story.likedBy[viewerUid]) {
+      delete story.likedBy[viewerUid];
+      likedByMe = false;
+    } else {
+      story.likedBy[viewerUid] = Date.now();
+      likedByMe = true;
+    }
+
+    await persistDb();
+    emitToUsers([story.authorId, viewerUid], 'story:updated', {
+      authorId: story.authorId,
+      storyId: story.storyId,
+    });
+
+    res.json({
+      likesCount: Object.keys(story.likedBy).length,
+      likedByMe,
+    });
+  });
+
+  router.post('/stories/:storyId/comment', requireVerified, async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (story.authorId === uid) {
+      res.status(400).json({ error: 'You cannot send a story reply to yourself.' });
+      return;
+    }
+
+    const author = db.users[story.authorId];
+    if (!author || author.isBanned || author.isNonRepliable) {
+      res.status(404).json({ error: 'Story author is unavailable.' });
+      return;
+    }
+    if (isUserBlockedEitherWay(uid, story.authorId)) {
+      res.status(403).json({ error: 'Messaging is disabled because one participant blocked the other.' });
+      return;
+    }
+
+    const permission = canUserMessageRecipient(uid, story.authorId);
+    if (!permission.allowed) {
+      res.status(403).json({ error: permission.error || 'You are not permitted to message this user.' });
+      return;
+    }
+
+    const text = String(req.body?.text || '').trim();
+    if (!text || text.length > 1000) {
+      res.status(400).json({ error: 'Reply text must be between 1 and 1000 characters.' });
+      return;
+    }
+
+    const sorted = [uid, story.authorId].sort();
+    const chatId = `chat_${sorted[0]}_${sorted[1]}`;
+    const now = Date.now();
+    let chat = db.chats[chatId];
+    if (!chat) {
+      chat = {
+        chatId,
+        participants: sorted,
+        createdAt: now,
+        lastMessage: '',
+        lastMessageType: 'none',
+        lastMessageSenderId: null,
+        lastMessageAt: now,
+        unreadCounts: { [uid]: 0, [story.authorId]: 0 },
+        pinnedBy: {},
+        archivedBy: {},
+        mutedBy: {},
+        clearedAt: {},
+        deletedFor: {},
+        pinnedMessageId: null,
+      };
+      db.chats[chatId] = chat;
+      db.messages[chatId] = [];
+    }
+
+    const msg: Message = {
+      messageId: generateId('msg'),
+      chatId,
+      senderId: uid,
+      type: 'text',
+      text,
+      imageURL: '',
+      imageURLs: [],
+      replyTo: {
+        messageId: story.storyId,
+        senderId: story.authorId,
+        senderName: `${author.displayName}'s story`,
+        type: 'image',
+        text: story.caption ? story.caption.slice(0, 140) : 'Photo story',
+        storyId: story.storyId,
+        storyImageURL: story.imageURL,
+        storyCaption: story.caption,
+      },
+      forwardedFrom: null,
+      reactions: {},
+      readBy: [uid],
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+      deletedFor: [],
+    };
+
+    if (!db.messages[chatId]) db.messages[chatId] = [];
+    db.messages[chatId].push(msg);
+
+    chat.lastMessage = text.slice(0, 120);
+    chat.lastMessageType = 'text';
+    chat.lastMessageSenderId = uid;
+    chat.lastMessageAt = now;
+    chat.unreadCounts[story.authorId] = (chat.unreadCounts[story.authorId] || 0) + 1;
+    delete chat.deletedFor[uid];
+    delete chat.deletedFor[story.authorId];
+
+    if (!chat.mutedBy[story.authorId]) {
+      const notif = addNotification({
+        recipientId: story.authorId,
+        type: 'private_message',
+        title: `${req.user!.displayName} replied to your story`,
+        body: text,
+        senderId: uid,
+        referenceId: chatId,
+        referenceType: 'chat',
+      });
+      if (notif) emitToUser(story.authorId, 'notification:new', notif);
+    }
+
+    await persistDb();
+
+    const sender = db.users[uid]!;
+    emitToUser(story.authorId, 'chat:message', {
+      chatId,
+      message: msg,
+      chat: { ...chat, otherUser: toPublicUser(sender, story.authorId) },
+    });
+    emitToUser(uid, 'chat:message', {
+      chatId,
+      message: msg,
+      chat: { ...chat, otherUser: toPublicUser(author, uid) },
+    });
+
+    res.status(201).json({ chatId, message: msg });
+  });
+
+  router.get('/stories/:storyId/viewers', requireAuth(false), (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const story = findActiveStoryById(String(req.params.storyId || ''));
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or expired.' });
+      return;
+    }
+    if (story.authorId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'Only the story author can view the viewers list.' });
+      return;
+    }
+
+    const viewers = Object.entries(story.viewedBy || {})
+      .filter(([viewerId]) => viewerId !== story.authorId)
+      .map(([viewerId, viewedAt]) => {
+        const viewerUser = db.users[viewerId];
+        return {
+          uid: viewerId,
+          user: viewerUser ? toPublicUser(viewerUser, uid) : null,
+          viewedAt: Number(viewedAt) || story.createdAt,
+          liked: Boolean(story.likedBy?.[viewerId]),
+        };
+      })
+      .sort((a, b) => b.viewedAt - a.viewedAt);
+
+    res.json({ viewers, viewsCount: viewers.length });
+  });
+
+  router.delete('/stories/:storyId', requireAuth(false), async (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const storyId = String(req.params.storyId || '');
+    const story = findActiveStoryById(storyId);
+    if (!story) {
+      res.status(404).json({ error: 'Story not found or already expired.' });
+      return;
+    }
+    if (story.authorId !== uid && !req.user!.isOwner) {
+      res.status(403).json({ error: 'You do not have permission to delete this story.' });
+      return;
+    }
+
+    const list = db.stories?.[story.authorId] || [];
+    const remaining = list.filter((s) => s.storyId !== storyId);
+    if (remaining.length === 0) {
+      delete db.stories[story.authorId];
+    } else {
+      db.stories[story.authorId] = remaining;
+    }
+
+    await persistDb();
+
+    const recipients = Object.values(db.users)
+      .filter((u) => !u.isBanned && !u.isBot)
+      .map((u) => u.uid);
+    emitToUsers(recipients, 'story:updated', { authorId: story.authorId, storyId, deleted: true });
+
+    res.json({ deleted: true, storyId });
+  });
+
+  return router;
+}

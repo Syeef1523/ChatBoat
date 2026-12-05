@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, WifiOff } from 'lucide-react';
-import { ChatBoatLogo } from './ChatBoatLogo';
+import { WifiOff } from 'lucide-react';
 import { DEFAULT_CHATBOAT_BASE_URL, getApiBaseUrl, resolveApiUrl } from '../lib/api';
 
 declare global {
@@ -148,45 +147,27 @@ export function OfflinePage() {
       role="alertdialog"
       aria-modal="true"
       aria-label="No Internet Connection"
-      className="fixed inset-0 z-[9999] bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center px-6 py-10 text-center select-none"
+      className="fixed inset-0 z-[9999] bg-[#0B1120] flex flex-col items-center justify-center px-6 py-10 text-center select-none"
     >
-      <div className="max-w-sm w-full">
-        <div className="relative mx-auto w-24 h-24 flex items-center justify-center mb-7">
-          <span className="absolute inset-0 rounded-3xl bg-sky-500/15 dark:bg-sky-400/15 animate-ping" />
-          <div className="relative flex items-center justify-center">
-            <ChatBoatLogo size={68} />
-            <span className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-md ring-4 ring-slate-50 dark:ring-slate-950">
-              <WifiOff className="w-4 h-4" />
-            </span>
-          </div>
+      <div className="max-w-xs w-full flex flex-col items-center">
+        <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/15 flex items-center justify-center mb-5">
+          <WifiOff className="w-7 h-7 text-amber-400" strokeWidth={2} />
         </div>
 
-        <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
+        <h1 className="text-[22px] font-display font-bold text-white tracking-tight">
           No Internet Connection
         </h1>
-        <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          You are currently offline. ChatBoat is attempting to reconnect to our server every second...
+        <p className="mt-2.5 text-[13.5px] text-slate-400 leading-relaxed">
+          You are currently offline. ChatBoat is attempting to reconnect to our server...
         </p>
 
-        <div className="mt-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3.5 shadow-sm">
-          <div className="flex items-center justify-center gap-2.5 text-xs font-medium text-sky-600 dark:text-sky-400">
-            <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
-            <span>Reconnecting automatically every 1 second...</span>
-          </div>
-          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 font-mono">
-            Attempt #{Math.max(1, attempts)} · Last check {new Date(lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </p>
+        <div className="mt-6 inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-full bg-slate-800/75 border border-slate-700/60 shadow-sm">
+          <span
+            className="w-3.5 h-3.5 rounded-full border-2 border-sky-400 border-t-transparent animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span className="text-xs font-medium text-slate-200">Waiting for network...</span>
         </div>
-
-        <button
-          type="button"
-          onClick={() => void probeConnectivity(true)}
-          disabled={checking}
-          className="mt-6 w-full py-3 px-5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-70 text-white text-sm font-semibold shadow-sm shadow-sky-600/20 inline-flex items-center justify-center gap-2 transition-colors"
-        >
-          <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
-          <span>{checking ? 'Checking Connection...' : 'Retry Now'}</span>
-        </button>
       </div>
     </div>
   );

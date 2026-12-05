@@ -1,5 +1,5 @@
-import React from 'react';
-import { Loader2, Plus, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ImageOff, Loader2, Plus, X } from 'lucide-react';
 import { uploadImageWithProgress, validateImageFile } from '../lib/api';
 import { ResolvedImage } from './Avatar';
 
@@ -199,6 +199,82 @@ export function StagedPhotosBar({
   );
 }
 
+function ChatPhotoItem({
+  src,
+  alt,
+  imgClassName,
+  boxClassName,
+  onClick,
+  overlayBadge,
+}: {
+  src: string;
+  alt: string;
+  imgClassName: string;
+  boxClassName: string;
+  onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
+  overlayBadge?: React.ReactNode;
+}) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const imgElRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    const node = imgElRef.current;
+    if (node && node.complete && node.naturalWidth > 0) {
+      setStatus('loaded');
+    } else {
+      setStatus('loading');
+    }
+  }, [src]);
+
+  const setImgRef = useCallback((node: HTMLImageElement | null) => {
+    imgElRef.current = node;
+    if (node && node.complete && node.naturalWidth > 0) {
+      setStatus('loaded');
+    }
+  }, []);
+
+  return (
+    <div
+      className={`relative overflow-hidden ${
+        status === 'loaded' ? '' : boxClassName
+      }`}
+    >
+      <ResolvedImage
+        ref={setImgRef}
+        src={src}
+        alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        data-lightbox={status === 'loaded' ? 'true' : undefined}
+        onLoad={() => setStatus('loaded')}
+        onError={() => setStatus('error')}
+        onClick={status === 'loaded' ? onClick : undefined}
+        className={
+          status === 'loaded'
+            ? imgClassName
+            : 'absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none'
+        }
+      />
+
+      {status === 'loading' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-200/85 dark:bg-slate-800/90 border border-slate-300/70 dark:border-slate-700/70 rounded-[inherit] pointer-events-none select-none">
+          <Loader2 className="w-6 h-6 animate-spin text-sky-500 dark:text-sky-400" />
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Loading...</span>
+        </div>
+      )}
+
+      {status === 'error' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800/85 border border-slate-300/60 dark:border-slate-700/60 rounded-[inherit] text-slate-500 dark:text-slate-400 select-none">
+          <ImageOff className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Image unavailable</span>
+        </div>
+      )}
+
+      {overlayBadge}
+    </div>
+  );
+}
+
 export function MessagePhotoGrid({
   images,
   alt,
@@ -213,18 +289,21 @@ export function MessagePhotoGrid({
   if (images.length === 0) return null;
 
   if (images.length === 1) {
+    const isFullWidth = /\bw-full\b/.test(singleClassName);
+    const singleBoxClass = isFullWidth
+      ? 'w-full h-56 sm:h-64 rounded-xl'
+      : 'w-56 sm:w-64 h-48 sm:h-52 max-w-full rounded-[14px]';
+
     return (
-      <ResolvedImage
+      <ChatPhotoItem
         src={images[0]}
         alt={alt}
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        data-lightbox="true"
+        imgClassName={singleClassName}
+        boxClassName={singleBoxClass}
         onClick={(e) => {
           e.stopPropagation();
           onOpenPhoto(images, 0);
         }}
-        className={singleClassName}
       />
     );
   }
@@ -253,19 +332,19 @@ export function MessagePhotoGrid({
               isFirstOfThree ? 'col-span-2 aspect-[16/10]' : 'aspect-square'
             }`}
           >
-            <ResolvedImage
+            <ChatPhotoItem
               src={imgSrc}
               alt={`${alt} (${idx + 1}/${images.length})`}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              data-lightbox="true"
-              className="w-full h-full object-cover hover:scale-[1.02] transition-transform duration-150"
+              imgClassName="w-full h-full object-cover hover:scale-[1.02] transition-transform duration-150"
+              boxClassName="w-full h-full"
+              overlayBadge={
+                isFourthOverflowTile ? (
+                  <div className="absolute inset-0 bg-slate-950/60 text-white flex items-center justify-center text-lg font-bold tracking-tight">
+                    +{extraCount}
+                  </div>
+                ) : undefined
+              }
             />
-            {isFourthOverflowTile && (
-              <div className="absolute inset-0 bg-slate-950/60 text-white flex items-center justify-center text-lg font-bold tracking-tight">
-                +{extraCount}
-              </div>
-            )}
           </button>
         );
       })}

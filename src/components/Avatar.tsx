@@ -203,10 +203,11 @@ export function Avatar({
   );
 }
 
-export function ResolvedImage({
-  src,
-  ...props
-}: React.ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
+export const ResolvedImage = React.forwardRef<
+  HTMLImageElement,
+  React.ImgHTMLAttributes<HTMLImageElement> & { src: string }
+>(function ResolvedImage({ src, ...props }, ref) {
   const resolvedSrc = useResolvedAssetUrl(src);
-  return <img src={resolvedSrc} {...props} />;
-}
+  if (!resolvedSrc) return null;
+  return <img ref={ref} src={resolvedSrc} {...props} />;
+});

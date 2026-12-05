@@ -200,6 +200,10 @@ export function setupWebSocketServer(server: HttpServer): void {
                     imageURL: msg.payload.imageURL ? String(msg.payload.imageURL) : '',
                     imageURLs: Array.isArray(msg.payload.imageURLs) ? msg.payload.imageURLs.map(String) : undefined,
                     replyToId: msg.payload.replyToId ? String(msg.payload.replyToId) : null,
+                    forwardedFrom:
+                      msg.payload.forwardedFrom && typeof msg.payload.forwardedFrom === 'object'
+                        ? (msg.payload.forwardedFrom as { name?: string; username?: string })
+                        : null,
                   },
                   { emitToUser, emitToUsers }
                 )

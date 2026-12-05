@@ -10,7 +10,6 @@ export interface PresetCategoryMeta {
 export const PRESET_CATEGORIES: PresetCategoryMeta[] = [
   { id: 'unread', name: 'Unread', kind: 'unread', description: 'Unread private conversations' },
   { id: 'users', name: 'Users', kind: 'users', description: 'Direct 1-on-1 chats with users' },
-  { id: 'private', name: 'Private', kind: 'private', description: 'All direct 1-on-1 conversations' },
   { id: 'groups', name: 'Groups', kind: 'groups', description: 'All joined and created groups' },
   { id: 'channels', name: 'Channels', kind: 'channels', description: 'Subscribed broadcast channels' },
   { id: 'bots', name: 'Bots', kind: 'bots', description: 'Conversations with bots' },

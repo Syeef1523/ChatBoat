@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  ArrowDownCircle,
   MessageSquare,
   Moon,
   Pin,
@@ -20,6 +21,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch, formatRelativeTime } from '../lib/api';
 import { filterConversationsByCategory } from '../lib/categories';
+import { APP_VERSION, compareSemver, formatAppSize, normalizeVersionString } from '../lib/version';
 import type { Channel, Chat, Group, NotificationItem } from '../types/chatboat';
 import { ChatBoatLogo } from './ChatBoatLogo';
 import { Avatar } from './Avatar';
@@ -41,6 +43,11 @@ export function AppShell() {
   const [filter, setFilter] = useState<string>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [appUpdate, setAppUpdate] = useState<{ version: string; size: string; apkDownloadUrl: string }>({
+    version: '',
+    size: '',
+    apkDownloadUrl: '',
+  });
   const plusMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -83,6 +90,41 @@ export function AppShell() {
     void loadSidebarData();
   }, [loadSidebarData]);
 
+  const loadAppUpdateInfo = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        appUpdateVersion?: string;
+        appUpdateSize?: string;
+        apkDownloadUrl?: string;
+      }>('/api/stats/public', { cache: 'no-store' });
+      const next = {
+        version: normalizeVersionString(res.appUpdateVersion || ''),
+        size: String(res.appUpdateSize || '').trim(),
+        apkDownloadUrl: String(res.apkDownloadUrl || '').trim(),
+      };
+      setAppUpdate(next);
+      return next;
+    } catch {
+      // silent background check
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAppUpdateInfo();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadAppUpdateInfo();
+      }
+    }, 30000);
+    const onFocus = () => void loadAppUpdateInfo();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadAppUpdateInfo]);
+
   // Real-time sidebar updates
   useEffect(() => {
     const unsub1 = subscribeWs('chat:message', () => void loadSidebarData());
@@ -117,6 +159,14 @@ export function AppShell() {
         void loadSidebarData();
       }
     });
+    const unsub10 = subscribeWs('app:update', (payload) => {
+      const data = payload as { appUpdateVersion?: string; appUpdateSize?: string; apkDownloadUrl?: string };
+      setAppUpdate((prev) => ({
+        version: data.appUpdateVersion !== undefined ? normalizeVersionString(data.appUpdateVersion) : prev.version,
+        size: data.appUpdateSize !== undefined ? String(data.appUpdateSize).trim() : prev.size,
+        apkDownloadUrl: data.apkDownloadUrl !== undefined ? String(data.apkDownloadUrl).trim() : prev.apkDownloadUrl,
+      }));
+    });
     return () => {
       unsub1();
       unsub1b();
@@ -135,6 +185,7 @@ export function AppShell() {
       unsub7d();
       unsub8();
       unsub9();
+      unsub10();
     };
   }, [subscribeWs, loadSidebarData, showToast]);
 
@@ -723,6 +774,130 @@ export function AppShell() {
           <Outlet context={{ chats, groups, channels, listLoading, refreshSidebar: loadSidebarData, searchOpen, setSearchOpen }} />
         </main>
       </div>
+
+      {/* iOS-Style App Update Button (shown on home page above Chats & Settings bar for older versions only) */}
+      {!isConversationScreen &&
+        location.pathname === '/app' &&
+        !searchOpen &&
+        appUpdate.version &&
+        compareSemver(appUpdate.version, APP_VERSION) > 0 && (() => {
+          const displayVersion = `v${normalizeVersionString(appUpdate.version)}`;
+          const displaySize = formatAppSize(appUpdate.size);
+          const safeDownloadUrl = (() => {
+            const raw = appUpdate.apkDownloadUrl.trim();
+            if (!raw) return '';
+            try {
+              const parsed = new URL(raw);
+              return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : '';
+            } catch {
+              return '';
+            }
+          })();
+          const isAndroidWebView =
+            typeof window !== 'undefined' &&
+            (window.location.protocol === 'file:' ||
+              window.location.hostname === 'appassets.androidplatform.net' ||
+              window.location.hostname === 'localhost.localdomain');
+
+          const navigateToDownload = (targetUrl: string) => {
+            const win = window as unknown as {
+              ChatBoatAndroid?: { openExternalUrl?: (url: string) => void };
+            };
+            if (win.ChatBoatAndroid?.openExternalUrl) {
+              win.ChatBoatAndroid.openExternalUrl(targetUrl);
+              return;
+            }
+            if (isAndroidWebView) {
+              window.location.assign(targetUrl);
+              return;
+            }
+            const link = document.createElement('a');
+            link.href = targetUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+          };
+
+          const cardContent = (
+            <>
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[#007AFF] dark:bg-[#0A84FF] text-white flex items-center justify-center shadow-xs shrink-0">
+                  <ArrowDownCircle className="w-[18px] h-[18px]" />
+                </span>
+                <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                  <span>Update</span>
+                  <span className="text-[#007AFF] dark:text-[#0A84FF] text-base leading-none" aria-hidden="true">
+                    •
+                  </span>
+                </span>
+              </span>
+              <span className="flex flex-col items-end justify-center gap-0.5 leading-tight shrink-0 text-right tabular-nums">
+                <span className="block text-[12px] font-semibold text-[#007AFF] dark:text-[#0A84FF]">
+                  {displayVersion}
+                </span>
+                {displaySize && (
+                  <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {displaySize}
+                  </span>
+                )}
+              </span>
+            </>
+          );
+          const cardClasses =
+            'w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-white/90 dark:bg-slate-800/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.12] shadow-[0_6px_22px_rgba(15,23,42,0.10)] dark:shadow-[0_6px_22px_rgba(0,0,0,0.4)] active:scale-[0.985] transition-all';
+
+          return (
+            <div className="lg:hidden shrink-0 px-3 pt-1.5 pb-2 bg-slate-50/90 dark:bg-slate-950/90 z-30">
+              {safeDownloadUrl ? (
+                <a
+                  href={safeDownloadUrl}
+                  target={isAndroidWebView ? undefined : '_blank'}
+                  rel={isAndroidWebView ? undefined : 'noopener noreferrer'}
+                  onClick={(e) => {
+                    const win = window as unknown as {
+                      ChatBoatAndroid?: { openExternalUrl?: (url: string) => void };
+                    };
+                    if (win.ChatBoatAndroid?.openExternalUrl) {
+                      e.preventDefault();
+                      win.ChatBoatAndroid.openExternalUrl(safeDownloadUrl);
+                    }
+                  }}
+                  className={cardClasses}
+                >
+                  {cardContent}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const fresh = await loadAppUpdateInfo();
+                    const freshUrl = fresh?.apkDownloadUrl?.trim() || '';
+                    if (freshUrl) {
+                      try {
+                        const parsed = new URL(freshUrl);
+                        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                          navigateToDownload(parsed.toString());
+                          return;
+                        }
+                      } catch {
+                        // fall through to toast
+                      }
+                    }
+                    showToast(
+                      `ChatBoat ${displayVersion}${displaySize ? ` (${displaySize})` : ''} is available! App download link is not set yet.`,
+                      'info'
+                    );
+                  }}
+                  className={cardClasses}
+                >
+                  {cardContent}
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Mobile Bottom Navigation Bar (hidden inside active conversations so keyboard & composer stay unobstructed) */}
       {!isConversationScreen && (

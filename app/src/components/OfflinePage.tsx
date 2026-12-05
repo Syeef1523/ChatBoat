@@ -165,7 +165,7 @@ export function OfflinePage() {
           No Internet Connection
         </h1>
         <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          ChatBoat is unable to connect to the internet right now. Your chats will resume automatically as soon as your connection returns.
+          You are currently offline. ChatBoat is attempting to reconnect to our server every second...
         </p>
 
         <div className="mt-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3.5 shadow-sm">

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { ArrowUp, Check, Paperclip, X } from 'lucide-react';
+import { ArrowUp, Camera, Check, Paperclip, X } from 'lucide-react';
 
 export function IosReplyEditBanner({
   title,
@@ -37,6 +37,7 @@ export function IosMessageComposer({
   onChange,
   onSubmit,
   onAttachFiles,
+  onOpenCamera,
   placeholder,
   disabled,
   canSend,
@@ -49,6 +50,7 @@ export function IosMessageComposer({
   onChange: (value: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onAttachFiles: (files: FileList) => void;
+  onOpenCamera?: () => void;
   placeholder: string;
   disabled: boolean;
   canSend: boolean;
@@ -68,14 +70,14 @@ export function IosMessageComposer({
       onSubmit={onSubmit}
       className={`shrink-0 px-2.5 sm:px-3.5 py-2 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl ${
         noTopBorder ? '' : 'border-t border-black/[0.08] dark:border-white/[0.08]'
-      } flex items-end gap-2`}
+      } flex items-end gap-1.5 sm:gap-2`}
     >
       <label
         title={attachTitle}
         aria-label={attachTitle}
-        className="w-[40px] h-[40px] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-[#007AFF] dark:hover:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer shrink-0 transition-colors"
+        className="w-[38px] h-[38px] sm:w-[40px] sm:h-[40px] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-[#007AFF] dark:hover:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer shrink-0 transition-colors"
       >
-        <Paperclip className="w-[21px] h-[21px] -rotate-45" />
+        <Paperclip className="w-[20px] h-[20px] -rotate-45" />
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp,image/gif"
@@ -88,6 +90,18 @@ export function IosMessageComposer({
           }}
         />
       </label>
+
+      {onOpenCamera && !isEditing && (
+        <button
+          type="button"
+          onClick={onOpenCamera}
+          title="Take Photo with Camera"
+          aria-label="Take Photo with Camera"
+          className="w-[38px] h-[38px] sm:w-[40px] sm:h-[40px] rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-[#007AFF] dark:hover:text-[#0A84FF] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 transition-colors"
+        >
+          <Camera className="w-[20px] h-[20px]" />
+        </button>
+      )}
 
       <div className="flex-1 min-w-0 min-h-[40px] rounded-[20px] bg-white dark:bg-slate-800/95 border border-black/[0.1] dark:border-white/[0.1] shadow-[0_1px_2px_rgba(0,0,0,0.03)] focus-within:border-[#007AFF]/55 dark:focus-within:border-[#0A84FF]/60 px-3.5 py-[7px] flex items-center transition-colors">
         <textarea

@@ -478,6 +478,7 @@ export function ForwardModal({
       text: payload.text,
       imageURL: normalizedImageURLs[0] || '',
       ...(normalizedImageURLs.length > 0 ? { imageURLs: normalizedImageURLs } : {}),
+      forwardedFrom: { name: payload.senderName },
     };
     try {
       try {

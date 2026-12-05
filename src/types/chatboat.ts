@@ -164,6 +164,7 @@ export interface GroupMessage {
   imageURL: string;
   imageURLs?: string[];
   replyTo: MessageReplySnapshot | null;
+  forwardedFrom?: { name: string; username?: string } | null;
   reactions: Record<string, string[]>;
   createdAt: number;
   editedAt: number | null;
@@ -204,6 +205,27 @@ export interface ChannelPost {
   imageURLs?: string[];
   reactions: Record<string, string[]>;
   views: number;
+  commentsCount?: number;
+  createdAt: number;
+  editedAt: number | null;
+  deletedAt: number | null;
+  author?: UserPublic | null;
+}
+
+export interface ChannelCommentReplySnapshot {
+  commentId: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+}
+
+export interface ChannelComment {
+  commentId: string;
+  postId: string;
+  channelId: string;
+  authorId: string;
+  text: string;
+  replyTo: ChannelCommentReplySnapshot | null;
   createdAt: number;
   editedAt: number | null;
   deletedAt: number | null;
@@ -340,6 +362,8 @@ export interface AdminStats {
   bannedGroupsAndChannels: number;
   openReports: number;
   apkDownloadUrl?: string;
+  appUpdateVersion?: string;
+  appUpdateSize?: string;
   virtualNumbersCount?: number;
   activeOtpsCount?: number;
 }

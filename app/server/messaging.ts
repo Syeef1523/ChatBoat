@@ -182,6 +182,7 @@ export async function sendGroupMessageCore(
     imageURL?: string;
     imageURLs?: string[];
     replyToId?: string | null;
+    forwardedFrom?: { name?: string; username?: string } | null;
   },
   callbacks: {
     emitToUser: (uid: string, event: string, payload: unknown) => void;
@@ -239,6 +240,14 @@ export async function sendGroupMessageCore(
     }
   }
 
+  const forwardedFrom =
+    params.forwardedFrom && params.forwardedFrom.name
+      ? {
+          name: String(params.forwardedFrom.name).slice(0, 80),
+          ...(params.forwardedFrom.username ? { username: String(params.forwardedFrom.username).slice(0, 40) } : {}),
+        }
+      : null;
+
   const now = Date.now();
   const msg: GroupMessage = {
     messageId: generateId('gmsg'),
@@ -249,6 +258,7 @@ export async function sendGroupMessageCore(
     imageURL: type === 'image' ? normalizedImages[0] : '',
     imageURLs: type === 'image' ? normalizedImages : [],
     replyTo: replySnapshot,
+    forwardedFrom,
     reactions: {},
     createdAt: now,
     editedAt: null,

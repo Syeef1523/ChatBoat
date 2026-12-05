@@ -11,6 +11,7 @@ import {
   defaultPrivacyPrefs,
   deliverOfficialBotMessage,
   ensureNotificationBotChat,
+  ensureOfficialNewsChannel,
   ensureUserIdentityMigrations,
   generateId,
   generateSixDigitOtp,
@@ -60,6 +61,7 @@ import {
 import type {
   BuiltinCategoryKind,
   Channel,
+  ChannelComment,
   ChannelPost,
   Chat,
   ChatCategory,
@@ -124,10 +126,19 @@ export function createApiRouter(): Router {
 
   function serializeChannelPost(post: StoredChannelPost, viewerUid?: string) {
     const { viewedBy: _viewedBy, ...rest } = post;
+    const commentsCount = (db.channelComments?.[post.postId] || []).filter((c) => !c.deletedAt).length;
     return {
       ...rest,
       views: post.views || post.viewedBy?.length || 1,
+      commentsCount,
       author: db.users[post.authorId] ? toPublicUser(db.users[post.authorId], viewerUid) : null,
+    };
+  }
+
+  function serializeChannelComment(comment: ChannelComment, viewerUid?: string) {
+    return {
+      ...comment,
+      author: db.users[comment.authorId] ? toPublicUser(db.users[comment.authorId], viewerUid) : null,
     };
   }
 
@@ -137,6 +148,7 @@ export function createApiRouter(): Router {
   });
 
   router.get('/stats/public', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     const users = Object.values(db.users).filter((u) => !u.isBanned && !u.isBot);
     const groups = Object.values(db.groups).filter((g) => !g.isBanned && !g.isPrivate);
     const channels = Object.values(db.channels).filter((c) => !c.isBanned);
@@ -151,10 +163,31 @@ export function createApiRouter(): Router {
       channelsCount: channels.length,
       messagesCount: msgCount,
       apkDownloadUrl: db.apkDownloadUrl || '',
+      appUpdateVersion: db.appUpdateVersion || '',
+      appUpdateSize: db.appUpdateSize || '',
       featuredChannels: channels
         .sort((a, b) => b.subscriberCount - a.subscriberCount)
         .slice(0, 4),
     });
+  });
+
+  router.get('/app/download', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const raw = typeof db.apkDownloadUrl === 'string' ? db.apkDownloadUrl.trim() : '';
+    if (!raw) {
+      res.status(404).json({ error: 'App download link is not available yet.' });
+      return;
+    }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        res.status(404).json({ error: 'App download link is invalid.' });
+        return;
+      }
+      res.redirect(302, parsed.toString());
+    } catch {
+      res.status(404).json({ error: 'App download link is invalid.' });
+    }
   });
 
   // =========================================================================
@@ -535,6 +568,13 @@ export function createApiRouter(): Router {
     };
 
     ensureNotificationBotChat(newUser.uid);
+    const cbNewsChannel = ensureOfficialNewsChannel();
+    const cbNewsSubs = db.channelSubscribers[cbNewsChannel.channelId] || [];
+    if (!cbNewsSubs.includes(newUser.uid)) {
+      cbNewsSubs.push(newUser.uid);
+      db.channelSubscribers[cbNewsChannel.channelId] = cbNewsSubs;
+      cbNewsChannel.subscriberCount = cbNewsSubs.length;
+    }
     sendOfficialMessage(
       newUser.uid,
       'Welcome to ChatBoat',
@@ -1787,12 +1827,17 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Message not found.' });
       return;
     }
-    const existing = msg.reactions[emoji] || [];
-    if (existing.includes(uid)) {
-      msg.reactions[emoji] = existing.filter((id) => id !== uid);
-      if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
-    } else {
-      msg.reactions[emoji] = [...existing, uid];
+    const alreadyReacted = (msg.reactions[emoji] || []).includes(uid);
+    for (const [key, uids] of Object.entries(msg.reactions)) {
+      const next = uids.filter((id) => id !== uid);
+      if (next.length === 0) {
+        delete msg.reactions[key];
+      } else {
+        msg.reactions[key] = next;
+      }
+    }
+    if (!alreadyReacted) {
+      msg.reactions[emoji] = [...(msg.reactions[emoji] || []), uid];
     }
     await persistDb();
     emitToUsers(chat.participants, 'chat:message:update', { chatId, message: msg });
@@ -2549,6 +2594,16 @@ export function createApiRouter(): Router {
       }
     }
 
+    const forwardedFrom =
+      req.body?.forwardedFrom && typeof req.body.forwardedFrom === 'object' && req.body.forwardedFrom.name
+        ? {
+            name: String(req.body.forwardedFrom.name).slice(0, 80),
+            ...(req.body.forwardedFrom.username
+              ? { username: String(req.body.forwardedFrom.username).slice(0, 40) }
+              : {}),
+          }
+        : null;
+
     const now = Date.now();
     const msg: GroupMessage = {
       messageId: generateId('gmsg'),
@@ -2559,6 +2614,7 @@ export function createApiRouter(): Router {
       imageURL: type === 'image' ? normalizedImages[0] : '',
       imageURLs: type === 'image' ? normalizedImages : [],
       replyTo: replySnapshot,
+      forwardedFrom,
       reactions: {},
       createdAt: now,
       editedAt: null,
@@ -2690,11 +2746,18 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Invalid message or reaction.' });
       return;
     }
-    const existing = msg.reactions[emoji] || [];
-    msg.reactions[emoji] = existing.includes(uid)
-      ? existing.filter((id) => id !== uid)
-      : [...existing, uid];
-    if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
+    const alreadyReacted = (msg.reactions[emoji] || []).includes(uid);
+    for (const [key, uids] of Object.entries(msg.reactions)) {
+      const next = uids.filter((id) => id !== uid);
+      if (next.length === 0) {
+        delete msg.reactions[key];
+      } else {
+        msg.reactions[key] = next;
+      }
+    }
+    if (!alreadyReacted) {
+      msg.reactions[emoji] = [...(msg.reactions[emoji] || []), uid];
+    }
     await persistDb();
     const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
     emitToUsers(members.map((m) => m.uid), 'group:message:update', { groupId, message: hydrated });
@@ -2912,6 +2975,12 @@ export function createApiRouter(): Router {
       }
       channel.photoURL = clean;
     }
+    if ((channel.ownerId === uid || req.user!.isOwner) && req.body.isOfficial !== undefined) {
+      channel.isOfficial = Boolean(req.body.isOfficial);
+    }
+    if ((channel.ownerId === uid || req.user!.isOwner) && req.body.isVerified !== undefined) {
+      channel.isVerified = Boolean(req.body.isVerified);
+    }
     channel.updatedAt = Date.now();
     await persistDb();
     const subs = db.channelSubscribers[channelId] || [];
@@ -2939,6 +3008,12 @@ export function createApiRouter(): Router {
       return;
     }
     const subs = [...(db.channelSubscribers[channelId] || [])];
+    const channelPosts = db.channelPosts[channelId] || [];
+    for (const p of channelPosts) {
+      if (db.channelComments?.[p.postId]) {
+        delete db.channelComments[p.postId];
+      }
+    }
     delete db.channelUsernameRegistry[channel.usernameLowercase];
     delete db.channels[channelId];
     delete db.channelSubscribers[channelId];
@@ -2996,6 +3071,36 @@ export function createApiRouter(): Router {
     channel.subscriberCount = subs.length;
     await persistDb();
     res.json({ channel: decorateChannelForViewer(channel, uid) });
+  });
+
+  router.get('/channels/:channelId/subscribers', requireAuth(false), (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const uid = req.user!.uid;
+    const isAllowed = channel.ownerId === uid || channel.admins.includes(uid) || Boolean(req.user?.isOwner);
+    if (!isAllowed) {
+      res.status(403).json({ error: 'Only channel owners and administrators can view subscribers.' });
+      return;
+    }
+    const subUids = db.channelSubscribers[channelId] || [];
+    const subscribers = subUids
+      .map((id) => db.users[id])
+      .filter((u): u is StoredUser => Boolean(u && !u.isBanned))
+      .map((u) => ({
+        ...toPublicUser(u, uid),
+        isChannelOwner: u.uid === channel.ownerId,
+        isChannelAdmin: channel.admins.includes(u.uid),
+      }))
+      .sort((a, b) => {
+        if (a.isChannelOwner !== b.isChannelOwner) return a.isChannelOwner ? -1 : 1;
+        if (a.isChannelAdmin !== b.isChannelAdmin) return a.isChannelAdmin ? -1 : 1;
+        return a.displayName.localeCompare(b.displayName);
+      });
+    res.json({ subscribers, total: subscribers.length });
   });
 
   router.get('/channels/:channelId/admins', requireAuth(false), (req: AuthenticatedRequest, res) => {
@@ -3261,6 +3366,9 @@ export function createApiRouter(): Router {
       return;
     }
     post.deletedAt = Date.now();
+    if (db.channelComments?.[postId]) {
+      delete db.channelComments[postId];
+    }
     if (channel.pinnedPostId === postId) channel.pinnedPostId = null;
     syncChannelLastPost(channelId);
     channel.updatedAt = Date.now();
@@ -3280,14 +3388,177 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Invalid post or emoji.' });
       return;
     }
-    const existing = post.reactions[emoji] || [];
-    post.reactions[emoji] = existing.includes(uid) ? existing.filter((id) => id !== uid) : [...existing, uid];
-    if (post.reactions[emoji].length === 0) delete post.reactions[emoji];
+    const alreadyReacted = (post.reactions[emoji] || []).includes(uid);
+    for (const [key, uids] of Object.entries(post.reactions)) {
+      const next = uids.filter((id) => id !== uid);
+      if (next.length === 0) {
+        delete post.reactions[key];
+      } else {
+        post.reactions[key] = next;
+      }
+    }
+    if (!alreadyReacted) {
+      post.reactions[emoji] = [...(post.reactions[emoji] || []), uid];
+    }
     await persistDb();
     const subs = db.channelSubscribers[channelId] || [];
     const hydrated = serializeChannelPost(post, uid);
     emitToUsers(subs, 'channel:post:update', { channelId, post: hydrated });
     res.json({ post: hydrated });
+  });
+
+  router.get('/channels/:channelId/posts/:postId/comments', (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const channel = db.channels[channelId];
+    if (!channel || (channel.isBanned && !req.user?.isOwner)) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const comments = (db.channelComments?.[postId] || [])
+      .filter((c) => !c.deletedAt)
+      .map((c) => serializeChannelComment(c, req.user?.uid));
+    res.json({ comments });
+  });
+
+  router.post('/channels/:channelId/posts/:postId/comments', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.isBanned) {
+      res.status(404).json({ error: 'Channel unavailable.' });
+      return;
+    }
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text || text.length > 2000) {
+      res.status(400).json({ error: 'Comment must be 1–2000 characters.' });
+      return;
+    }
+    if (!db.channelComments) db.channelComments = {};
+    if (!db.channelComments[postId]) db.channelComments[postId] = [];
+
+    const replyToId = req.body?.replyToId ? String(req.body.replyToId) : null;
+    let replySnapshot = null;
+    let repliedCommentAuthorUid: string | null = null;
+    if (replyToId) {
+      const parentComment = db.channelComments[postId].find((c) => c.commentId === replyToId && !c.deletedAt);
+      if (parentComment) {
+        const parentAuthor = db.users[parentComment.authorId];
+        repliedCommentAuthorUid = parentComment.authorId;
+        replySnapshot = {
+          commentId: parentComment.commentId,
+          authorId: parentComment.authorId,
+          authorName: parentAuthor?.displayName || 'User',
+          text: parentComment.text.slice(0, 140),
+        };
+      }
+    }
+
+    const now = Date.now();
+    const comment: ChannelComment = {
+      commentId: generateId('cmt'),
+      postId,
+      channelId,
+      authorId: uid,
+      text,
+      replyTo: replySnapshot,
+      createdAt: now,
+      editedAt: null,
+      deletedAt: null,
+    };
+
+    db.channelComments[postId].push(comment);
+    await persistDb();
+
+    const hydratedComment = serializeChannelComment(comment, uid);
+    const hydratedPost = serializeChannelPost(post, uid);
+    const audience = Array.from(
+      new Set([
+        ...(db.channelSubscribers[channelId] || []),
+        channel.ownerId,
+        ...channel.admins,
+        post.authorId,
+        uid,
+        ...(db.channelComments[postId] || []).map((c) => c.authorId),
+      ])
+    );
+
+    if (repliedCommentAuthorUid && repliedCommentAuthorUid !== uid) {
+      const notif = addNotification({
+        recipientId: repliedCommentAuthorUid,
+        type: 'channel_post',
+        title: `${req.user!.displayName} replied to your comment`,
+        body: `${channel.name}: ${text.slice(0, 100)}`,
+        senderId: uid,
+        referenceId: channelId,
+        referenceType: 'channel',
+      });
+      if (notif) emitToUser(repliedCommentAuthorUid, 'notification:new', notif);
+    }
+
+    emitToUsers(audience, 'channel:comment', { channelId, postId, comment: hydratedComment, commentsCount: hydratedPost.commentsCount });
+    emitToUsers(audience, 'channel:post:update', { channelId, post: hydratedPost });
+    res.status(201).json({ comment: hydratedComment, post: hydratedPost });
+  });
+
+  router.delete('/channels/:channelId/posts/:postId/comments/:commentId', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId || '');
+    const postId = String(req.params.postId || '');
+    const commentId = String(req.params.commentId || '');
+    const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const list = db.channelComments?.[postId] || [];
+    const comment = list.find((c) => c.commentId === commentId && !c.deletedAt);
+    if (!comment) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+    const canDelete =
+      comment.authorId === uid ||
+      channel.ownerId === uid ||
+      channel.admins.includes(uid) ||
+      Boolean(req.user?.isOwner);
+    if (!canDelete) {
+      res.status(403).json({ error: 'You do not have permission to delete this comment.' });
+      return;
+    }
+    comment.deletedAt = Date.now();
+    await persistDb();
+
+    const hydratedPost = serializeChannelPost(post, uid);
+    const audience = Array.from(
+      new Set([
+        ...(db.channelSubscribers[channelId] || []),
+        channel.ownerId,
+        ...channel.admins,
+        post.authorId,
+        uid,
+        ...list.map((c) => c.authorId),
+      ])
+    );
+    emitToUsers(audience, 'channel:comment:delete', { channelId, postId, commentId, commentsCount: hydratedPost.commentsCount });
+    emitToUsers(audience, 'channel:post:update', { channelId, post: hydratedPost });
+    res.json({ ok: true, commentsCount: hydratedPost.commentsCount });
   });
 
   router.post('/channels/:channelId/pin', requireVerified, async (req: AuthenticatedRequest, res) => {
@@ -3497,6 +3768,8 @@ export function createApiRouter(): Router {
           groups.filter((g) => g.isBanned).length + channels.filter((c) => c.isBanned).length,
         openReports: db.reports.filter((r) => r.status === 'open').length,
         apkDownloadUrl: db.apkDownloadUrl || '',
+        appUpdateVersion: db.appUpdateVersion || '',
+        appUpdateSize: db.appUpdateSize || '',
         virtualNumbersCount,
         activeOtpsCount,
       },
@@ -3732,9 +4005,81 @@ export function createApiRouter(): Router {
         details: raw ? `Set APK download URL to ${raw}` : 'Cleared APK download URL',
       });
       await persistDb();
+      emitToUsers(Object.keys(db.users), 'app:update', {
+        appUpdateVersion: db.appUpdateVersion || '',
+        appUpdateSize: db.appUpdateSize || '',
+        apkDownloadUrl: db.apkDownloadUrl || '',
+      });
     }
 
     res.json({ apkDownloadUrl: db.apkDownloadUrl || '' });
+  });
+
+  router.patch('/admin/app-update', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const rawVersion = String(req.body?.appUpdateVersion ?? req.body?.version ?? '')
+      .trim()
+      .replace(/^v/i, '');
+    const rawSize = String(req.body?.appUpdateSize ?? req.body?.size ?? '').trim().slice(0, 32);
+    const rawDownloadUrl =
+      typeof req.body?.apkDownloadUrl === 'string'
+        ? req.body.apkDownloadUrl.trim()
+        : typeof req.body?.downloadUrl === 'string'
+          ? req.body.downloadUrl.trim()
+          : '';
+
+    if (!rawVersion || !/^\d+(\.\d+){1,3}$/.test(rawVersion)) {
+      res.status(400).json({ error: 'Please enter a valid version number (e.g. 1.1.4).' });
+      return;
+    }
+    if (!rawSize) {
+      res.status(400).json({ error: 'Please enter the app size (e.g. 18.5MB).' });
+      return;
+    }
+    if (rawDownloadUrl.length > 0) {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawDownloadUrl);
+      } catch {
+        res.status(400).json({ error: 'Please enter a valid http:// or https:// app download link.' });
+        return;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        res.status(400).json({ error: 'App download link must start with http:// or https://.' });
+        return;
+      }
+    }
+
+    const prevVersion = db.appUpdateVersion || '';
+    const prevSize = db.appUpdateSize || '';
+    const prevUrl = db.apkDownloadUrl || '';
+    const nextUrl = rawDownloadUrl.length > 0 ? rawDownloadUrl : prevUrl;
+
+    if (rawVersion !== prevVersion || rawSize !== prevSize || nextUrl !== prevUrl) {
+      db.appUpdateVersion = rawVersion;
+      db.appUpdateSize = rawSize;
+      db.apkDownloadUrl = nextUrl;
+      recordAdminLog({
+        actorId: req.user!.uid,
+        actorUsername: req.user!.username,
+        action: 'APP_UPDATE_UPDATED',
+        targetType: 'system',
+        targetId: 'app_update',
+        targetLabel: `v${rawVersion}`,
+        details: `Set app update notification to v${rawVersion} (${rawSize})${nextUrl ? ` · ${nextUrl}` : ''}`,
+      });
+      await persistDb();
+      emitToUsers(Object.keys(db.users), 'app:update', {
+        appUpdateVersion: db.appUpdateVersion || '',
+        appUpdateSize: db.appUpdateSize || '',
+        apkDownloadUrl: db.apkDownloadUrl || '',
+      });
+    }
+
+    res.json({
+      appUpdateVersion: db.appUpdateVersion || '',
+      appUpdateSize: db.appUpdateSize || '',
+      apkDownloadUrl: db.apkDownloadUrl || '',
+    });
   });
 
   router.get('/admin/owner-messaging', requireOwner, (_req, res) => {

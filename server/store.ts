@@ -17,6 +17,7 @@ import {
 import type {
   AdminLog,
   Channel,
+  ChannelComment,
   ChannelPost,
   Chat,
   ChatCategory,
@@ -120,6 +121,7 @@ export interface DatabaseState {
   channelUsernameRegistry: Record<string, string>;
   channelSubscribers: Record<string, string[]>;
   channelPosts: Record<string, StoredChannelPost[]>;
+  channelComments: Record<string, ChannelComment[]>;
   notifications: Record<string, NotificationItem[]>;
   userBlocks: Record<string, string[]>;
   reports: ReportItem[];
@@ -127,6 +129,8 @@ export interface DatabaseState {
   imageMetadata: Record<string, ImageMetadata>;
   stories: Record<string, StoredStory[]>;
   apkDownloadUrl?: string;
+  appUpdateVersion?: string;
+  appUpdateSize?: string;
   ownerMessageSetting?: 'everyone' | 'verified_only' | 'selected_only';
   ownerAllowedUsernames?: string[];
 }
@@ -164,6 +168,7 @@ const EMPTY_STATE: DatabaseState = {
   channelUsernameRegistry: {},
   channelSubscribers: {},
   channelPosts: {},
+  channelComments: {},
   notifications: {},
   userBlocks: {},
   reports: [],
@@ -171,6 +176,8 @@ const EMPTY_STATE: DatabaseState = {
   imageMetadata: {},
   stories: {},
   apkDownloadUrl: '',
+  appUpdateVersion: '',
+  appUpdateSize: '',
   ownerMessageSetting: 'everyone',
   ownerAllowedUsernames: [],
 };
@@ -257,8 +264,99 @@ export function ensureSystemBots(): void {
   db.usernameRegistry[botUsernameLower] = CB_NOTIFICATIONS_BOT_UID;
 }
 
+export const CB_NEWS_CHANNEL_ID = 'chn_cbnews';
+export const CB_NEWS_USERNAME = 'cbnews';
+
+export function ensureOfficialNewsChannel(): Channel {
+  if (!db.channels || typeof db.channels !== 'object') db.channels = {};
+  if (!db.channelUsernameRegistry || typeof db.channelUsernameRegistry !== 'object') db.channelUsernameRegistry = {};
+  if (!db.channelSubscribers || typeof db.channelSubscribers !== 'object') db.channelSubscribers = {};
+  if (!db.channelPosts || typeof db.channelPosts !== 'object') db.channelPosts = {};
+  if (!db.channelComments || typeof db.channelComments !== 'object') db.channelComments = {};
+
+  const now = Date.now();
+  const ownerUser = Object.values(db.users || {}).find((u) => u.isOwner && !u.isBanned) || null;
+  const fallbackOwnerUid = ownerUser?.uid || CB_NOTIFICATIONS_BOT_UID;
+
+  const existingId =
+    db.channelUsernameRegistry[CB_NEWS_USERNAME] ||
+    (db.channels[CB_NEWS_CHANNEL_ID] ? CB_NEWS_CHANNEL_ID : '');
+  let channel = existingId ? db.channels[existingId] : undefined;
+
+  if (!channel) {
+    const welcomePostId = 'post_cbnews_welcome';
+    const welcomeText =
+      'Welcome to @cbnews — the official ChatBoat channel for platform announcements, feature releases, and important updates.';
+    const initialSubs = ownerUser ? [ownerUser.uid] : [];
+    const initialAdmins = ownerUser ? [ownerUser.uid] : [];
+
+    channel = {
+      channelId: CB_NEWS_CHANNEL_ID,
+      userId: generateUniqueTenDigitEntityId(),
+      name: 'ChatBoat News',
+      username: CB_NEWS_USERNAME,
+      usernameLowercase: CB_NEWS_USERNAME,
+      description: 'Official ChatBoat announcements, feature releases, and community news.',
+      photoURL: '',
+      ownerId: fallbackOwnerUid,
+      admins: initialAdmins,
+      subscriberCount: initialSubs.length,
+      isVerified: true,
+      isOfficial: false,
+      isBanned: false,
+      pinnedPostId: null,
+      lastPostText: welcomeText.slice(0, 100),
+      lastPostAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.channels[CB_NEWS_CHANNEL_ID] = channel;
+    db.channelUsernameRegistry[CB_NEWS_USERNAME] = CB_NEWS_CHANNEL_ID;
+    db.channelSubscribers[CB_NEWS_CHANNEL_ID] = initialSubs;
+    db.channelPosts[CB_NEWS_CHANNEL_ID] = [
+      {
+        postId: welcomePostId,
+        channelId: CB_NEWS_CHANNEL_ID,
+        authorId: fallbackOwnerUid,
+        type: 'text',
+        text: welcomeText,
+        imageURL: '',
+        imageURLs: [],
+        reactions: {},
+        views: Math.max(1, initialSubs.length),
+        viewedBy: ownerUser ? [`u:${ownerUser.uid}`] : [],
+        createdAt: now,
+        editedAt: null,
+        deletedAt: null,
+      },
+    ];
+  } else {
+    db.channelUsernameRegistry[CB_NEWS_USERNAME] = channel.channelId;
+    channel.isVerified = true;
+    channel.isOfficial = false;
+    if (!db.channelSubscribers[channel.channelId]) db.channelSubscribers[channel.channelId] = [];
+    if (!db.channelPosts[channel.channelId]) db.channelPosts[channel.channelId] = [];
+    if (ownerUser) {
+      if (channel.ownerId === CB_NOTIFICATIONS_BOT_UID || !db.users[channel.ownerId]) {
+        channel.ownerId = ownerUser.uid;
+      }
+      if (!channel.admins.includes(ownerUser.uid)) {
+        channel.admins.push(ownerUser.uid);
+      }
+      if (!db.channelSubscribers[channel.channelId].includes(ownerUser.uid)) {
+        db.channelSubscribers[channel.channelId].push(ownerUser.uid);
+      }
+    }
+    channel.subscriberCount = db.channelSubscribers[channel.channelId].length;
+  }
+
+  return channel;
+}
+
 ensureSystemBots();
 ensureUserIdentityMigrations();
+ensureOfficialNewsChannel();
 
 let writePending = false;
 let writing = false;
@@ -293,6 +391,7 @@ function applyRemoteStateInPlace(remoteDb: Partial<DatabaseState>): void {
   Object.assign(db, merged);
   ensureSystemBots();
   ensureUserIdentityMigrations();
+  ensureOfficialNewsChannel();
 }
 
 async function writeLocalCache(serialized: string): Promise<void> {
@@ -787,6 +886,7 @@ export function syncOwnerPrivilege(user: StoredUser): boolean {
       db.phoneRegistry[OWNER_PHONE_NORMALIZED] = user.uid;
       changed = true;
     }
+    ensureOfficialNewsChannel();
   }
   return changed;
 }

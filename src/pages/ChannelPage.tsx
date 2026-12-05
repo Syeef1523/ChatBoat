@@ -6,30 +6,45 @@ import {
   Camera,
   Check,
   ChevronLeft,
+  ChevronRight,
   Copy,
   Edit3,
   Eye,
   Flag,
+  Forward,
   Info,
   Loader2,
   LogOut,
+  MessageCircle,
   Pin,
+  Reply,
+  Send,
   Share2,
   Shield,
   Trash2,
   UserMinus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiFetch, formatMessageTime, uploadImageWithProgress } from '../lib/api';
+import { formatTelegramDateLabel, isSameCalendarDay } from '../lib/chatUi';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useLongPressSelection } from '../lib/useLongPress';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import type { Channel, ChannelPost, UserPublic } from '../types/chatboat';
+import type { Channel, ChannelComment, ChannelPost, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
+import { CameraCaptureModal } from '../components/CameraCaptureModal';
 import { EntityName } from '../components/EntityBadges';
 import { MentionText } from '../components/MentionText';
-import { ConfirmDialog, ImageLightbox, ReportModal } from '../components/Modals';
+import {
+  MessageOverlayMenu,
+  TelegramDateDivider,
+  type OverlayMenuAction,
+  type OverlayMenuAnchorRect,
+} from '../components/MessageOverlayMenu';
+import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
+import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
 import {
   MessagePhotoGrid,
@@ -49,8 +64,15 @@ function formatViewCount(count: number): string {
   return String(count || 0);
 }
 
+const CHANNEL_QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '🔥', '🙏'];
+
 interface AdminEntry extends UserPublic {
   isChannelOwner: boolean;
+}
+
+interface SubscriberEntry extends UserPublic {
+  isChannelOwner?: boolean;
+  isChannelAdmin?: boolean;
 }
 
 export function ChannelPage() {
@@ -63,6 +85,7 @@ export function ChannelPage() {
   const [channel, setChannel] = useState<Channel | null>(null);
   const [posts, setPosts] = useState<ChannelPost[]>([]);
   const [admins, setAdmins] = useState<AdminEntry[]>([]);
+  const [subscribers, setSubscribers] = useState<SubscriberEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [infoOpen, setInfoOpen] = useState(false);
 
@@ -73,6 +96,22 @@ export function ChannelPage() {
   const [uploadProgress, setUploadProgress] = useState<MultiUploadProgress | null>(null);
   const [uploadErr, setUploadErr] = useState('');
   const [newAdminUsername, setNewAdminUsername] = useState('');
+
+  const [activePostMenu, setActivePostMenu] = useState<{
+    postId: string;
+    anchorRect: OverlayMenuAnchorRect;
+  } | null>(null);
+  const [forwardPost, setForwardPost] = useState<ChannelPost | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [sendingCamera, setSendingCamera] = useState(false);
+
+  const [activeCommentsPostId, setActiveCommentsPostId] = useState<string | null>(null);
+  const [comments, setComments] = useState<ChannelComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [commentReplyTo, setCommentReplyTo] = useState<ChannelComment | null>(null);
+  const [sendingComment, setSendingComment] = useState(false);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
 
   const [editMode, setEditMode] = useState(false);
   const [editName, setEditName] = useState('');
@@ -92,6 +131,9 @@ export function ChannelPage() {
 
   const reportedViewsRef = useRef<Set<string>>(new Set());
   const postInputRef = useRef<HTMLTextAreaElement>(null);
+  const commentInputRef = useRef<HTMLInputElement>(null);
+  const commentsFeedRef = useRef<HTMLDivElement>(null);
+  const commentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stagedPhotosRef = useRef<StagedPhoto[]>([]);
   stagedPhotosRef.current = stagedPhotos;
 
@@ -172,6 +214,24 @@ export function ChannelPage() {
       if (user) {
         const admRes = await apiFetch<{ admins: AdminEntry[] }>(`/api/channels/${chRes.channel.channelId}/admins`);
         setAdmins(admRes.admins);
+
+        const canSeeSubscribers =
+          chRes.channel.ownerId === user.uid || chRes.channel.myRole === 'admin' || user.isOwner;
+        if (canSeeSubscribers) {
+          try {
+            const subRes = await apiFetch<{ subscribers: SubscriberEntry[] }>(
+              `/api/channels/${chRes.channel.channelId}/subscribers`
+            );
+            setSubscribers(subRes.subscribers);
+          } catch {
+            setSubscribers([]);
+          }
+        } else {
+          setSubscribers([]);
+        }
+      } else {
+        setAdmins([]);
+        setSubscribers([]);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Channel unavailable', 'error');
@@ -183,6 +243,10 @@ export function ChannelPage() {
   useEffect(() => {
     reportedViewsRef.current.clear();
     setSelectedPostIds([]);
+    setActivePostMenu(null);
+    setActiveCommentsPostId(null);
+    setComments([]);
+    setCommentReplyTo(null);
     void loadChannel();
   }, [loadChannel]);
 
@@ -274,6 +338,42 @@ export function ChannelPage() {
       if (data.photoURL !== undefined) setEditPhotoURL(data.photoURL);
       outletCtx?.refreshSidebar?.();
     });
+    const unsub7 = subscribeWs('channel:comment', (payload) => {
+      const data = payload as {
+        channelId: string;
+        postId: string;
+        comment: ChannelComment;
+        commentsCount?: number;
+      };
+      if (data.channelId !== channel.channelId) return;
+      if (typeof data.commentsCount === 'number') {
+        setPosts((prev) =>
+          prev.map((p) => (p.postId === data.postId ? { ...p, commentsCount: data.commentsCount } : p))
+        );
+      }
+      if (data.postId === activeCommentsPostId) {
+        setComments((prev) =>
+          prev.some((c) => c.commentId === data.comment.commentId) ? prev : [...prev, data.comment]
+        );
+      }
+    });
+    const unsub8 = subscribeWs('channel:comment:delete', (payload) => {
+      const data = payload as {
+        channelId: string;
+        postId: string;
+        commentId: string;
+        commentsCount?: number;
+      };
+      if (data.channelId !== channel.channelId) return;
+      if (typeof data.commentsCount === 'number') {
+        setPosts((prev) =>
+          prev.map((p) => (p.postId === data.postId ? { ...p, commentsCount: data.commentsCount } : p))
+        );
+      }
+      if (data.postId === activeCommentsPostId) {
+        setComments((prev) => prev.filter((c) => c.commentId !== data.commentId));
+      }
+    });
     return () => {
       unsub1();
       unsub2();
@@ -281,8 +381,10 @@ export function ChannelPage() {
       unsub4();
       unsub5();
       unsub6();
+      unsub7();
+      unsub8();
     };
-  }, [channel?.channelId, subscribeWs, navigate, showToast, outletCtx]);
+  }, [channel?.channelId, activeCommentsPostId, subscribeWs, navigate, showToast, outletCtx]);
 
   // Serverless / HTTP polling fallback when WebSocket is inactive
   useEffect(() => {
@@ -417,6 +519,141 @@ export function ChannelPage() {
       await loadChannel();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not add administrator', 'error');
+    }
+  };
+
+  const sendCameraPost = useCallback(
+    async (file: File) => {
+      if (!channel) return;
+      setSendingCamera(true);
+      try {
+        const up = await uploadImageWithProgress(file, 'channel_post');
+        const res = await apiFetch<{ post: ChannelPost }>(`/api/channels/${channel.channelId}/posts`, {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'image',
+            imageURL: up.url,
+            imageURLs: [up.url],
+            text: postText.trim(),
+          }),
+        });
+        setPosts((prev) => (prev.some((p) => p.postId === res.post.postId) ? prev : [...prev, res.post]));
+        setPostText('');
+        outletCtx?.refreshSidebar?.();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to publish camera photo', 'error');
+        throw err;
+      } finally {
+        setSendingCamera(false);
+      }
+    },
+    [channel, postText, outletCtx, showToast]
+  );
+
+  const openCommentsForPost = useCallback(
+    async (targetPostId: string) => {
+      if (!channel) return;
+      setActiveCommentsPostId(targetPostId);
+      setCommentReplyTo(null);
+      setCommentText('');
+      setLoadingComments(true);
+      try {
+        const res = await apiFetch<{ comments: ChannelComment[] }>(
+          `/api/channels/${channel.channelId}/posts/${targetPostId}/comments`
+        );
+        setComments(res.comments);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not load comments', 'error');
+      } finally {
+        setLoadingComments(false);
+      }
+    },
+    [channel, showToast]
+  );
+
+  useEffect(() => {
+    if (!activeCommentsPostId || !channel?.channelId || wsConnected) return;
+    const chId = channel.channelId;
+    const pId = activeCommentsPostId;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void apiFetch<{ comments: ChannelComment[] }>(`/api/channels/${chId}/posts/${pId}/comments`)
+        .then((res) => setComments(res.comments))
+        .catch(() => {});
+    }, 3500);
+    return () => clearInterval(timer);
+  }, [activeCommentsPostId, channel?.channelId, wsConnected]);
+
+  useEffect(() => {
+    return () => {
+      if (commentHighlightTimerRef.current) clearTimeout(commentHighlightTimerRef.current);
+    };
+  }, []);
+
+  const scrollToComment = useCallback(
+    (targetCommentId: string) => {
+      if (!targetCommentId) return;
+      const el = commentsFeedRef.current?.querySelector(`[data-comment-id="${targetCommentId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedCommentId(targetCommentId);
+        if (commentHighlightTimerRef.current) clearTimeout(commentHighlightTimerRef.current);
+        commentHighlightTimerRef.current = setTimeout(() => setHighlightedCommentId(null), 1600);
+      } else {
+        showToast('Original comment was deleted or unavailable.', 'info');
+      }
+    },
+    [showToast]
+  );
+
+  const handleSendComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!channel || !activeCommentsPostId || !commentText.trim() || sendingComment) return;
+    setSendingComment(true);
+    try {
+      const res = await apiFetch<{ comment: ChannelComment; post: ChannelPost }>(
+        `/api/channels/${channel.channelId}/posts/${activeCommentsPostId}/comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text: commentText.trim(),
+            replyToId: commentReplyTo?.commentId || null,
+          }),
+        }
+      );
+      setComments((prev) =>
+        prev.some((c) => c.commentId === res.comment.commentId) ? prev : [...prev, res.comment]
+      );
+      setPosts((prev) => prev.map((p) => (p.postId === res.post.postId ? res.post : p)));
+      setCommentText('');
+      setCommentReplyTo(null);
+      setTimeout(() => {
+        if (commentsFeedRef.current) {
+          commentsFeedRef.current.scrollTo({ top: commentsFeedRef.current.scrollHeight, behavior: 'smooth' });
+        }
+      }, 30);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to post comment', 'error');
+    } finally {
+      setSendingComment(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    if (!channel || !activeCommentsPostId) return;
+    try {
+      const res = await apiFetch<{ ok: boolean; commentsCount?: number }>(
+        `/api/channels/${channel.channelId}/posts/${activeCommentsPostId}/comments/${commentId}`,
+        { method: 'DELETE' }
+      );
+      setComments((prev) => prev.filter((c) => c.commentId !== commentId));
+      if (typeof res.commentsCount === 'number') {
+        setPosts((prev) =>
+          prev.map((p) => (p.postId === activeCommentsPostId ? { ...p, commentsCount: res.commentsCount } : p))
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete comment', 'error');
     }
   };
 
@@ -644,9 +881,9 @@ export function ChannelPage() {
           }}
           className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-6 space-y-4"
         >
-          <div className="max-w-2xl mx-auto space-y-4">
+          <div className="space-y-4">
             {posts.length === 0 ? (
-              <div className="py-16 text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="max-w-2xl mx-auto py-16 text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <p className="text-sm font-medium text-slate-900 dark:text-white">No broadcasts yet</p>
                 <p className="mt-1 text-xs text-slate-500">
                   {canPublish
@@ -655,143 +892,168 @@ export function ChannelPage() {
                 </p>
               </div>
             ) : (
-              posts.map((post) => {
+              posts.map((post, idx) => {
+                const prevPost = idx > 0 ? posts[idx - 1] : null;
+                const showDateDivider = !prevPost || !isSameCalendarDay(prevPost.createdAt, post.createdAt);
                 const isSelected = selectedPostIds.includes(post.postId);
+                const reactionEntries = Object.entries(post.reactions || {}).filter(([, uids]) => uids.length > 0);
                 return (
-                <article
-                  key={post.postId}
-                  {...getItemProps(post.postId, true)}
-                  className={`rounded-2xl bg-white dark:bg-slate-900 border p-5 shadow-2xs space-y-3 select-none transition-colors ${
-                    isSelected
-                      ? 'border-sky-500 ring-2 ring-sky-500 bg-sky-50/40 dark:bg-sky-950/20'
-                      : 'border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      {isSelectionMode && (
-                        <span
-                          className={`w-5 h-5 rounded-full border shrink-0 flex items-center justify-center ${
-                            isSelected
-                              ? 'bg-sky-600 border-sky-600 text-white'
-                              : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
-                          }`}
-                        >
-                          {isSelected && <Check className="w-3 h-3" />}
-                        </span>
-                      )}
-                      <Avatar src={channel.photoURL} name={channel.name} size="xs" />
-                      <EntityName
-                        name={channel.name}
-                        isOfficial={channel.isOfficial}
-                        isVerified={channel.isVerified}
-                        badgeSize={14}
-                        nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <span className="text-xs text-slate-400 tabular-nums">
-                      {post.editedAt ? 'edited · ' : ''}
-                      {formatMessageTime(post.createdAt)}
-                    </span>
-                  </div>
-
-                  {post.type === 'image' && getMessagePhotoList(post).length > 0 && (
-                    <MessagePhotoGrid
-                      images={getMessagePhotoList(post)}
-                      alt={post.text || channel.name}
-                      singleClassName="rounded-xl max-h-96 w-full object-cover cursor-pointer"
-                      onOpenPhoto={(images, index) => setLightboxState({ images, index })}
-                    />
-                  )}
-
-                  {post.text && (
-                    <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                      <MentionText text={post.text} />
-                    </p>
-                  )}
-
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {['👍', '❤️', '🔥'].map((em) => {
-                        const count = post.reactions[em]?.length || 0;
-                        const active = user ? post.reactions[em]?.includes(user.uid) : false;
-                        return (
-                          <button
-                            key={em}
-                            onClick={() =>
-                              user &&
-                              void apiFetch(`/api/channels/${channel.channelId}/posts/${post.postId}/react`, {
-                                method: 'POST',
-                                body: JSON.stringify({ emoji: em }),
-                              })
+                <React.Fragment key={post.postId}>
+                  {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(post.createdAt)} />}
+                  <div
+                    {...getItemProps(post.postId, true)}
+                    onClick={(e) => {
+                      if (isSelectionMode) return;
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest('a, button, img[data-lightbox="true"], [data-lightbox="true"]')) return;
+                      const cardEl = e.currentTarget.querySelector(`[data-post-card-id="${post.postId}"]`);
+                      const rect = (cardEl instanceof HTMLElement ? cardEl : e.currentTarget).getBoundingClientRect();
+                      setActivePostMenu((prev) =>
+                        prev?.postId === post.postId
+                          ? null
+                          : {
+                              postId: post.postId,
+                              anchorRect: {
+                                top: rect.top,
+                                bottom: rect.bottom,
+                                left: rect.left,
+                                right: rect.right,
+                                width: rect.width,
+                                height: rect.height,
+                              },
                             }
-                            className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
-                              active
-                                ? 'bg-sky-50 dark:bg-sky-950 border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300'
-                                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      );
+                    }}
+                    className={`w-full select-none ${!isSelectionMode ? 'cursor-pointer' : ''}`}
+                  >
+                  <article
+                    data-post-card-id={post.postId}
+                    className={`max-w-2xl mx-auto relative rounded-[18px] rounded-bl-[4px] bg-white dark:bg-slate-800 px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-2xs space-y-2 transition-colors ${
+                      isSelected
+                        ? 'ring-2 ring-sky-500 bg-sky-50/40 dark:bg-sky-950/20'
+                        : ''
+                    }`}
+                  >
+                    <svg
+                      viewBox="0 0 11 20"
+                      width="9"
+                      height="16"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute bottom-0 -left-[6px] scale-x-[-1] text-white dark:text-slate-800"
+                    >
+                      <path d="M0 0h3.5c0 9.5 2 15.5 7.5 19.5.3.2.1.5-.4.5H0V0z" fill="currentColor" />
+                    </svg>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        {isSelectionMode && (
+                          <span
+                            className={`w-5 h-5 rounded-full border shrink-0 flex items-center justify-center ${
+                              isSelected
+                                ? 'bg-sky-600 border-sky-600 text-white'
+                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
                             }`}
                           >
-                            {em} {count > 0 ? count : ''}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <span
-                        title={`${post.views || 0} views`}
-                        className="inline-flex items-center gap-1 text-xs text-slate-400 tabular-nums"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>{formatViewCount(post.views)}</span>
+                            {isSelected && <Check className="w-3 h-3" />}
+                          </span>
+                        )}
+                        <Avatar src={channel.photoURL} name={channel.name} size="xs" />
+                        <EntityName
+                          name={channel.name}
+                          isOfficial={channel.isOfficial}
+                          isVerified={channel.isVerified}
+                          badgeSize={14}
+                          nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <span className="text-xs text-slate-400 tabular-nums">
+                        {post.editedAt ? 'edited · ' : ''}
+                        {formatMessageTime(post.createdAt)}
                       </span>
-
-                      {canPublish && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() =>
-                              void apiFetch(`/api/channels/${channel.channelId}/pin`, {
-                                method: 'POST',
-                                body: JSON.stringify({ postId: post.postId }),
-                              }).then(() => {
-                                setChannel({ ...channel, pinnedPostId: post.postId });
-                                showToast('Post pinned.', 'success');
-                              })
-                            }
-                            title="Pin post"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Pin className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              setEditingPost(post);
-                              setPostText(post.text);
-                            }}
-                            title="Edit post"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() =>
-                              void apiFetch(`/api/channels/${channel.channelId}/posts/${post.postId}`, {
-                                method: 'DELETE',
-                              }).then(() => {
-                                setPosts((prev) => prev.filter((p) => p.postId !== post.postId));
-                                outletCtx?.refreshSidebar?.();
-                              })
-                            }
-                            title="Delete post"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      )}
                     </div>
+
+                    {post.type === 'image' && getMessagePhotoList(post).length > 0 && (
+                      <MessagePhotoGrid
+                        images={getMessagePhotoList(post)}
+                        alt={post.text || channel.name}
+                        singleClassName="rounded-xl max-h-96 w-full object-cover cursor-pointer"
+                        onOpenPhoto={(images, index) => setLightboxState({ images, index })}
+                      />
+                    )}
+
+                    {post.text && (
+                      <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                        <MentionText text={post.text} />
+                      </p>
+                    )}
+
+                    <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {reactionEntries.map(([em, uids]) => {
+                          const active = user ? uids.includes(user.uid) : false;
+                          return (
+                            <button
+                              key={em}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!user) {
+                                  navigate('/login');
+                                  return;
+                                }
+                                void apiFetch<{ post: ChannelPost }>(`/api/channels/${channel.channelId}/posts/${post.postId}/react`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ emoji: em }),
+                                }).then((res) => {
+                                  if (res?.post) {
+                                    setPosts((prev) => prev.map((p) => (p.postId === res.post.postId ? res.post : p)));
+                                  }
+                                });
+                              }}
+                              className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+                                active
+                                  ? 'bg-sky-100 dark:bg-sky-950 ring-1 ring-sky-400/60 text-sky-700 dark:text-sky-300'
+                                  : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {em} <span className="tabular-nums">{uids.length}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-3 ml-auto">
+                        <span
+                          title={`${post.views || 0} views`}
+                          className="inline-flex items-center gap-1 text-xs text-slate-400 tabular-nums"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{formatViewCount(post.views)}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (isSelectionMode) return;
+                        e.stopPropagation();
+                        void openCommentsForPost(post.postId);
+                      }}
+                      className="w-full pt-2 border-t border-black/[0.04] dark:border-white/[0.06] flex items-center justify-between gap-2 text-xs font-medium text-sky-600 dark:text-sky-400 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 px-2 py-1.5 -mx-2 rounded-xl transition-colors cursor-pointer text-left"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span className="tabular-nums">
+                          {post.commentsCount && post.commentsCount > 0
+                            ? `${post.commentsCount} ${post.commentsCount === 1 ? 'Comment' : 'Comments'}`
+                            : 'Leave a comment'}
+                        </span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 opacity-70 shrink-0" />
+                    </button>
+                  </article>
                   </div>
-                </article>
+                </React.Fragment>
                 );
               })
             )}
@@ -825,6 +1087,7 @@ export function ChannelPage() {
               onChange={setPostText}
               onSubmit={publishPost}
               onAttachFiles={(files) => stageImageFiles(files)}
+              onOpenCamera={() => setCameraOpen(true)}
               placeholder={
                 editingPost
                   ? 'Edit post'
@@ -1138,6 +1401,50 @@ export function ChannelPage() {
               </div>
             )}
 
+            {(canPublish || Boolean(user?.isOwner)) && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" /> Subscribers ({subscribers.length})
+                  </h4>
+                  <Link
+                    to={`/channels/${channel.channelId}/info`}
+                    onClick={() => setInfoOpen(false)}
+                    className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                  >
+                    See all
+                  </Link>
+                </div>
+                {subscribers.length === 0 ? (
+                  <p className="text-xs text-slate-400">No subscribers yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {subscribers.slice(0, 25).map((sub) => (
+                      <Link
+                        key={sub.uid}
+                        to={`/u/${sub.username}`}
+                        onClick={() => setInfoOpen(false)}
+                        className="flex items-center gap-2.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg p-1 transition-colors"
+                      >
+                        <Avatar
+                          src={sub.photoURL}
+                          name={sub.displayName}
+                          size="xs"
+                          isOnline={sub.isOnline}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                            {sub.displayName}
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-400 truncate">@{sub.username}</p>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
               {!isOwner && channel.isSubscribed && (
                 <button
@@ -1167,6 +1474,353 @@ export function ChannelPage() {
           </aside>
         </>
       )}
+
+      {(() => {
+        const activePost = activePostMenu
+          ? posts.find((item) => item.postId === activePostMenu.postId) || null
+          : null;
+        if (!activePostMenu || !activePost || isSelectionMode) return null;
+        const menuActions: OverlayMenuAction[] = [
+          {
+            id: 'comments',
+            label: 'Comments',
+            icon: <MessageCircle className="w-3.5 h-3.5" />,
+            onClick: () => void openCommentsForPost(activePost.postId),
+          },
+        ];
+        if (activePost.text) {
+          menuActions.push({
+            id: 'copy',
+            label: 'Copy text',
+            icon: <Copy className="w-3.5 h-3.5" />,
+            onClick: () => {
+              void copyTextToClipboard(activePost.text).then((ok) => {
+                showToast(ok ? 'Copied to clipboard' : 'Copy not supported in this browser', ok ? 'success' : 'error');
+              });
+            },
+          });
+        }
+        if (user) {
+          menuActions.push({
+            id: 'forward',
+            label: 'Forward',
+            icon: <Forward className="w-3.5 h-3.5" />,
+            onClick: () => setForwardPost(activePost),
+          });
+        }
+        if (canPublish) {
+          menuActions.push(
+            {
+              id: 'pin',
+              label: 'Pin post',
+              icon: <Pin className="w-3.5 h-3.5" />,
+              onClick: () => {
+                void apiFetch(`/api/channels/${channel.channelId}/pin`, {
+                  method: 'POST',
+                  body: JSON.stringify({ postId: activePost.postId }),
+                }).then(() => {
+                  setChannel({ ...channel, pinnedPostId: activePost.postId });
+                  showToast('Post pinned.', 'success');
+                });
+              },
+            },
+            {
+              id: 'edit',
+              label: 'Edit post',
+              icon: <Edit3 className="w-3.5 h-3.5" />,
+              onClick: () => {
+                setEditingPost(activePost);
+                setPostText(activePost.text);
+                setTimeout(() => postInputRef.current?.focus(), 0);
+              },
+            },
+            {
+              id: 'delete',
+              label: 'Delete post',
+              icon: <Trash2 className="w-3.5 h-3.5" />,
+              destructive: true,
+              onClick: () => {
+                void apiFetch(`/api/channels/${channel.channelId}/posts/${activePost.postId}`, {
+                  method: 'DELETE',
+                }).then(() => {
+                  setPosts((prev) => prev.filter((p) => p.postId !== activePost.postId));
+                  outletCtx?.refreshSidebar?.();
+                });
+              },
+            }
+          );
+        }
+        const selectedEmoji = user
+          ? Object.entries(activePost.reactions || {}).find(([, uids]) => uids.includes(user.uid))?.[0] || null
+          : null;
+
+        return (
+          <MessageOverlayMenu
+            open={true}
+            anchorRect={activePostMenu.anchorRect}
+            align="left"
+            emojis={user ? CHANNEL_QUICK_EMOJIS : undefined}
+            selectedEmoji={selectedEmoji}
+            onSelectEmoji={(em) => {
+              if (!user) return;
+              void apiFetch<{ post: ChannelPost }>(`/api/channels/${channel.channelId}/posts/${activePost.postId}/react`, {
+                method: 'POST',
+                body: JSON.stringify({ emoji: em }),
+              }).then((res) => {
+                if (res?.post) {
+                  setPosts((prev) => prev.map((p) => (p.postId === res.post.postId ? res.post : p)));
+                }
+              });
+            }}
+            actions={menuActions}
+            onClose={() => setActivePostMenu(null)}
+          />
+        );
+      })()}
+
+      {activeCommentsPostId && (() => {
+        const targetPost = posts.find((p) => p.postId === activeCommentsPostId) || null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+            onClick={() => {
+              setActiveCommentsPostId(null);
+              setCommentReplyTo(null);
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Post comments"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-lg h-[82vh] sm:h-[75vh] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-black/[0.08] dark:border-white/[0.1] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>Comments ({comments.length})</span>
+                  </h3>
+                  {targetPost && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {getPhotoSummaryText(targetPost, 'Photo broadcast')}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCommentsPostId(null);
+                    setCommentReplyTo(null);
+                  }}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                ref={commentsFeedRef}
+                className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/60"
+              >
+                {loadingComments ? (
+                  <div className="py-12 flex items-center justify-center text-xs text-slate-400 gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Loading comments...</span>
+                  </div>
+                ) : comments.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No comments yet. Be the first to comment on this post.
+                  </div>
+                ) : (
+                  comments.map((cmt) => {
+                    const isCmtHighlighted = highlightedCommentId === cmt.commentId;
+                    const canDeleteCmt = Boolean(
+                      user && (cmt.authorId === user.uid || canPublish || user.isOwner)
+                    );
+                    return (
+                      <SwipeToReplyRow
+                        key={cmt.commentId}
+                        disabled={!user}
+                        onReply={() => {
+                          setCommentReplyTo(cmt);
+                          setTimeout(() => commentInputRef.current?.focus(), 0);
+                        }}
+                      >
+                        <div className="flex items-end gap-2">
+                          <Link
+                            to={`/u/${cmt.author?.username || cmt.authorId}`}
+                            className="shrink-0"
+                          >
+                            <Avatar
+                              src={cmt.author?.photoURL}
+                              name={cmt.author?.displayName || 'User'}
+                              size="xs"
+                              storyCount={cmt.author?.storyCount}
+                              hasUnviewedStories={cmt.author?.hasUnviewedStories}
+                            />
+                          </Link>
+                          <div
+                            data-comment-id={cmt.commentId}
+                            className={`relative flex-1 min-w-0 rounded-[18px] rounded-bl-[4px] bg-white dark:bg-slate-800 px-3 py-2 shadow-2xs transition-all duration-300 ${
+                              isCmtHighlighted ? 'ring-2 ring-sky-400 scale-[1.01]' : ''
+                            }`}
+                          >
+                            <svg
+                              viewBox="0 0 11 20"
+                              width="9"
+                              height="16"
+                              aria-hidden="true"
+                              className="pointer-events-none absolute bottom-0 -left-[6px] scale-x-[-1] text-white dark:text-slate-800"
+                            >
+                              <path d="M0 0h3.5c0 9.5 2 15.5 7.5 19.5.3.2.1.5-.4.5H0V0z" fill="currentColor" />
+                            </svg>
+                            <div className="flex items-center justify-between gap-2">
+                              <Link
+                                to={`/u/${cmt.author?.username || cmt.authorId}`}
+                                className="min-w-0 hover:underline"
+                              >
+                                <EntityName
+                                  name={cmt.author?.displayName || 'User'}
+                                  isOfficial={cmt.author?.isOfficial}
+                                  isVerified={cmt.author?.isVerified}
+                                  badgeSize={12}
+                                  nameClassName="text-xs font-semibold text-sky-600 dark:text-sky-400"
+                                />
+                              </Link>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                {user && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCommentReplyTo(cmt);
+                                      setTimeout(() => commentInputRef.current?.focus(), 0);
+                                    }}
+                                    title="Reply to comment"
+                                    className="p-1 rounded-full text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-700"
+                                  >
+                                    <Reply className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canDeleteCmt && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteComment(cmt.commentId)}
+                                    title="Delete comment"
+                                    className="p-1 rounded-full text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {cmt.replyTo && (
+                              <button
+                                type="button"
+                                onClick={() => scrollToComment(cmt.replyTo!.commentId)}
+                                className="w-full text-left mt-1 mb-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 border-l-2 border-sky-500 text-[11px] transition-colors"
+                              >
+                                <p className="font-semibold text-sky-700 dark:text-sky-300 truncate">
+                                  {cmt.replyTo.authorName}
+                                </p>
+                                <p className="text-slate-600 dark:text-slate-300 truncate">
+                                  {cmt.replyTo.text}
+                                </p>
+                              </button>
+                            )}
+
+                            <div className="flow-root mt-0.5 text-[13px] text-slate-800 dark:text-slate-100 leading-[1.35]">
+                              <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                <MentionText text={cmt.text} />
+                              </span>
+                              <span className="float-right ml-2.5 mt-[4px] inline-flex items-center text-[10.5px] leading-none text-slate-400 tabular-nums select-none">
+                                {formatMessageTime(cmt.createdAt)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </SwipeToReplyRow>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-black/[0.06] dark:border-white/[0.08]">
+                {user ? (
+                  <>
+                    {commentReplyTo && (
+                      <IosReplyEditBanner
+                        title={`Reply to ${commentReplyTo.author?.displayName || 'User'}`}
+                        preview={commentReplyTo.text}
+                        onCancel={() => setCommentReplyTo(null)}
+                      />
+                    )}
+                    <form onSubmit={handleSendComment} className="p-2.5 flex items-center gap-2">
+                      <input
+                        ref={commentInputRef}
+                        type="text"
+                        maxLength={2000}
+                        value={commentText}
+                        onChange={(e) => setCommentText(e.target.value)}
+                        placeholder={
+                          commentReplyTo
+                            ? `Reply to ${commentReplyTo.author?.displayName || 'User'}...`
+                            : 'Write a comment...'
+                        }
+                        className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-slate-100 dark:bg-slate-800 border border-black/[0.06] dark:border-white/[0.08] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingComment || !commentText.trim()}
+                        aria-label="Send comment"
+                        className="w-9 h-9 rounded-full bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors"
+                      >
+                        {sendingComment ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-4 h-4" />
+                        )}
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <Link to="/login" className="text-sky-600 dark:text-sky-400 font-semibold hover:underline">
+                      Sign in
+                    </Link>{' '}
+                    to write or reply to comments.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        sending={sendingCamera}
+        onClose={() => setCameraOpen(false)}
+        onSendPhoto={sendCameraPost}
+        onStagePhoto={(file) => stageImageFiles([file])}
+      />
+
+      <ForwardModal
+        open={Boolean(forwardPost)}
+        payload={
+          forwardPost
+            ? {
+                type: forwardPost.type === 'image' ? 'image' : 'text',
+                text: forwardPost.text,
+                imageURL: forwardPost.imageURL,
+                imageURLs: getMessagePhotoList(forwardPost),
+                senderName: channel.name,
+              }
+            : null
+        }
+        onClose={() => setForwardPost(null)}
+      />
 
       <ImageLightbox
         src={lightboxState?.images[0] || null}

@@ -305,31 +305,85 @@ export function useResolvedAssetUrl(url: string): string {
   return resolved;
 }
 
-export function uploadImageWithProgress(
+export async function compressImageFile(file: File): Promise<File> {
+  if (file.type === 'image/gif' || file.size < 300 * 1024) {
+    return file;
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        const maxDim = 1280;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob || blob.size >= file.size) {
+              resolve(file);
+              return;
+            }
+            const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), {
+              type: 'image/jpeg',
+              lastModified: Date.now(),
+            });
+            resolve(compressedFile);
+          },
+          'image/jpeg',
+          0.82
+        );
+      };
+      img.onerror = () => resolve(file);
+      img.src = e.target?.result as string;
+    };
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadImageWithProgress(
   file: File,
   context: 'avatar' | 'group' | 'channel' | 'chat' | 'group_chat' | 'channel_post' | 'story',
   onProgress?: (percent: number) => void
 ): Promise<UploadedImageResult> {
   const validationError = validateImageFile(file);
   if (validationError) {
-    return Promise.reject(new ApiError(validationError, 400));
+    throw new ApiError(validationError, 400);
   }
 
-  return detectBackendMode().then((mode) => {
-    if (mode === 'static') {
-      return loadStaticBackend().then((mod) =>
-        mod.handleStaticImageUpload(file, context, getSessionToken(), onProgress)
-      );
-    }
+  const optimizedFile = await compressImageFile(file);
+  const mode = await detectBackendMode();
+  if (mode === 'static') {
+    const mod = await loadStaticBackend();
+    return mod.handleStaticImageUpload(optimizedFile, context, getSessionToken(), onProgress);
+  }
 
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', resolveApiUrl('/api/upload/image'), true);
-      xhr.withCredentials = true;
-      const token = getSessionToken();
-      if (token) {
-        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-      }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', resolveApiUrl('/api/upload/image'), true);
+    xhr.withCredentials = true;
+    const token = getSessionToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && onProgress) {
@@ -376,9 +430,8 @@ export function uploadImageWithProgress(
 
     const formData = new FormData();
     formData.append('context', context);
-    formData.append('image', file);
+    formData.append('image', optimizedFile);
     xhr.send(formData);
-    });
   });
 }
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { ClipboardList, Download, Flag, KeyRound, Lock, Phone, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
+import { ArrowUpCircle, ClipboardList, Download, Flag, KeyRound, Lock, Phone, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch } from '../lib/api';
@@ -58,6 +58,12 @@ export function AdminDashboardPage() {
   const [apkUrlInput, setApkUrlInput] = useState('');
   const [savingApk, setSavingApk] = useState(false);
 
+  // App Update Notification settings
+  const [updateVersionInput, setUpdateVersionInput] = useState('');
+  const [updateSizeInput, setUpdateSizeInput] = useState('');
+  const [updateDownloadUrlInput, setUpdateDownloadUrlInput] = useState('');
+  const [savingUpdateConfig, setSavingUpdateConfig] = useState(false);
+
   // Owner messaging settings
   const [ownerMessageSetting, setOwnerMessageSetting] = useState<'everyone' | 'verified_only' | 'selected_only'>('everyone');
   const [ownerAllowedUsernames, setOwnerAllowedUsernames] = useState<string[]>([]);
@@ -78,6 +84,9 @@ export function AdminDashboardPage() {
       .then(([sRes, mRes]) => {
         setStats(sRes.stats);
         setApkUrlInput(sRes.stats.apkDownloadUrl || '');
+        setUpdateVersionInput(sRes.stats.appUpdateVersion || '');
+        setUpdateSizeInput(sRes.stats.appUpdateSize || '');
+        setUpdateDownloadUrlInput(sRes.stats.apkDownloadUrl || '');
         if (mRes.ownerMessageSetting) setOwnerMessageSetting(mRes.ownerMessageSetting);
         if (Array.isArray(mRes.ownerAllowedUsernames)) setOwnerAllowedUsernames(mRes.ownerAllowedUsernames);
       })
@@ -92,13 +101,51 @@ export function AdminDashboardPage() {
         method: 'PATCH',
         body: JSON.stringify({ apkDownloadUrl: nextUrl }),
       });
-      setApkUrlInput(res.apkDownloadUrl || '');
-      setStats((prev) => (prev ? { ...prev, apkDownloadUrl: res.apkDownloadUrl || '' } : prev));
-      showToast(res.apkDownloadUrl ? 'APK download link updated.' : 'APK download link cleared.', 'success');
+      const savedUrl = res.apkDownloadUrl || '';
+      setApkUrlInput(savedUrl);
+      setUpdateDownloadUrlInput(savedUrl);
+      setStats((prev) => (prev ? { ...prev, apkDownloadUrl: savedUrl } : prev));
+      showToast(savedUrl ? 'APK download link updated.' : 'APK download link cleared.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update APK download link.', 'error');
     } finally {
       setSavingApk(false);
+    }
+  };
+
+  const saveAppUpdateNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingUpdateConfig(true);
+    try {
+      const res = await apiFetch<{ appUpdateVersion: string; appUpdateSize: string; apkDownloadUrl?: string }>('/api/admin/app-update', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          version: updateVersionInput.trim(),
+          size: updateSizeInput.trim(),
+          ...(updateDownloadUrlInput.trim() ? { apkDownloadUrl: updateDownloadUrlInput.trim() } : {}),
+        }),
+      });
+      setUpdateVersionInput(res.appUpdateVersion || '');
+      setUpdateSizeInput(res.appUpdateSize || '');
+      if (typeof res.apkDownloadUrl === 'string') {
+        setApkUrlInput(res.apkDownloadUrl);
+        setUpdateDownloadUrlInput(res.apkDownloadUrl);
+      }
+      setStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              appUpdateVersion: res.appUpdateVersion || '',
+              appUpdateSize: res.appUpdateSize || '',
+              apkDownloadUrl: typeof res.apkDownloadUrl === 'string' ? res.apkDownloadUrl : prev.apkDownloadUrl,
+            }
+          : prev
+      );
+      showToast(`Update notification saved (v${res.appUpdateVersion} · ${res.appUpdateSize}).`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save update notification.', 'error');
+    } finally {
+      setSavingUpdateConfig(false);
     }
   };
 
@@ -316,7 +363,7 @@ export function AdminDashboardPage() {
                 <span>App APK Download Link</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Set the direct APK URL linked from the “Download APK” button on the main page.
+                Set the direct app download URL used by both the “Download APK” button and the in-app Update button.
               </p>
             </div>
             {stats?.apkDownloadUrl && (
@@ -365,6 +412,77 @@ export function AdminDashboardPage() {
                   Clear
                 </button>
               )}
+            </div>
+          </form>
+        </section>
+
+        {/* Update Notification (App Version & Size) */}
+        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <ArrowUpCircle className="w-4 h-4 text-sky-600" />
+                <span>Update Notification</span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Set the new app version, size, and download link. Clicking the Update button on lower app versions redirects directly to the app download link.
+              </p>
+            </div>
+            {stats?.appUpdateVersion && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-xs font-semibold text-sky-700 dark:text-sky-300 tabular-nums">
+                <span>Active: v{stats.appUpdateVersion}</span>
+                {stats.appUpdateSize && <span>· {stats.appUpdateSize}</span>}
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={saveAppUpdateNotification} className="flex flex-col gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                New Version
+              </label>
+              <input
+                type="text"
+                required
+                value={updateVersionInput}
+                onChange={(e) => setUpdateVersionInput(e.target.value)}
+                placeholder="e.g. 1.1.4"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                App Size
+              </label>
+              <input
+                type="text"
+                required
+                value={updateSizeInput}
+                onChange={(e) => setUpdateSizeInput(e.target.value)}
+                placeholder="e.g. 18.5MB"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                App Download Link
+              </label>
+              <input
+                type="url"
+                value={updateDownloadUrlInput}
+                onChange={(e) => setUpdateDownloadUrlInput(e.target.value)}
+                placeholder="https://example.com/chatboat-latest.apk"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white outline-none focus:border-sky-500"
+              />
+            </div>
+            <div>
+              <button
+                type="submit"
+                disabled={savingUpdateConfig || !updateVersionInput.trim() || !updateSizeInput.trim()}
+                className="w-full sm:w-auto sm:min-w-[165px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-semibold text-center transition-colors"
+              >
+                {savingUpdateConfig ? 'Saving…' : 'Save Update'}
+              </button>
             </div>
           </form>
         </section>

@@ -6,6 +6,7 @@ import {
   Copy,
   Edit3,
   Flag,
+  Forward,
   Info,
   Link2,
   LogOut,
@@ -17,16 +18,25 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { ApiError, apiFetch, formatMessageTime, getMessageGapClass } from '../lib/api';
+import { ApiError, apiFetch, formatMessageTime, getMessageGapClass, uploadImageWithProgress } from '../lib/api';
+import { formatTelegramDateLabel, isSameCalendarDay } from '../lib/chatUi';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useLongPressSelection } from '../lib/useLongPress';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Group, GroupMessage } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
+import { CameraCaptureModal } from '../components/CameraCaptureModal';
 import { EntityName } from '../components/EntityBadges';
 import { MentionText } from '../components/MentionText';
-import { ConfirmDialog, ImageLightbox, ReportModal } from '../components/Modals';
+import {
+  MessageOverlayMenu,
+  TelegramDateDivider,
+  type OverlayMenuAction,
+  type OverlayMenuAnchorRect,
+} from '../components/MessageOverlayMenu';
+import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
+import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
 import {
   MessagePhotoGrid,
@@ -60,12 +70,16 @@ export function GroupChatPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [typingLabel, setTypingLabel] = useState<string | null>(null);
-  const [activeMenu, setActiveMenu] = useState<string | null>(null);
+  const [activeMenu, setActiveMenu] = useState<{ msgId: string; anchorRect: OverlayMenuAnchorRect } | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [stagedPhotos, setStagedPhotos] = useState<StagedPhoto[]>([]);
   const [uploadProgress, setUploadProgress] = useState<MultiUploadProgress | null>(null);
   const [uploadErr, setUploadErr] = useState('');
   const [lightboxState, setLightboxState] = useState<{ images: string[]; index: number } | null>(null);
+  const [forwardMsg, setForwardMsg] = useState<GroupMessage | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [sendingCamera, setSendingCamera] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -160,31 +174,29 @@ export function GroupChatPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedMsgIds.length]);
 
-  useEffect(() => {
-    if (!activeMenu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-msg-menu="true"]')) return;
-      if (target?.closest(`[data-msg-bubble-id="${activeMenu}"]`)) return;
-      setActiveMenu(null);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveMenu(null);
-    };
-    const scrollTimer = window.setTimeout(() => {
-      const menuEl = document.querySelector('[data-msg-menu="true"]');
-      if (menuEl instanceof HTMLElement) {
-        menuEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scrollToMessage = useCallback(
+    (targetMsgId: string) => {
+      if (!targetMsgId) return;
+      const el = feedRef.current?.querySelector(`[data-msg-bubble-id="${targetMsgId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMsgId(targetMsgId);
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => setHighlightedMsgId(null), 1600);
+      } else {
+        showToast('Original message is older or unavailable.', 'info');
       }
-    }, 20);
-    document.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
     return () => {
-      window.clearTimeout(scrollTimer);
-      document.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
-  }, [activeMenu]);
+  }, []);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -387,6 +399,54 @@ export function GroupChatPage() {
       setSending(false);
     }
   };
+
+  const sendCameraPhoto = useCallback(
+    async (file: File) => {
+      if (!groupId) return;
+      setSendingCamera(true);
+      try {
+        const up = await uploadImageWithProgress(file, 'group_chat');
+        const msgPayload = {
+          type: 'image' as const,
+          imageURL: up.url,
+          imageURLs: [up.url],
+          text: text.trim(),
+          replyToId: replyTo?.messageId || null,
+        };
+        let res: { message: GroupMessage };
+        try {
+          res = await apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages`, {
+            method: 'POST',
+            body: JSON.stringify(msgPayload),
+          });
+        } catch (err) {
+          if (
+            err instanceof ApiError &&
+            (err.code === 'PROXY_FORBIDDEN' || err.code === 'PROXY_ERROR' || err.status >= 502)
+          ) {
+            res = await sendWsRequest<{ ok: true; message: GroupMessage }>('group:send', {
+              groupId,
+              ...msgPayload,
+            });
+          } else {
+            throw err;
+          }
+        }
+        setMessages((prev) =>
+          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
+        );
+        setText('');
+        setReplyTo(null);
+        outletCtx?.refreshSidebar?.();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to send camera photo', 'error');
+        throw err;
+      } finally {
+        setSendingCamera(false);
+      }
+    },
+    [groupId, text, replyTo, sendWsRequest, outletCtx, showToast]
+  );
 
   const isGroupOwner = group?.ownerId === user?.uid;
   const isAdmin = isGroupOwner || group?.myRole === 'admin';
@@ -792,7 +852,7 @@ export function GroupChatPage() {
           const el = e.currentTarget;
           wasNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 140;
         }}
-        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 py-4"
+        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-2.5 sm:px-4 py-3"
       >
         {hasMore && (
           <div className="text-center pb-3">
@@ -820,274 +880,296 @@ export function GroupChatPage() {
         ) : (
           messages.map((m, idx) => {
             const prevMsg = idx > 0 ? messages[idx - 1] : null;
-            const gapClass = getMessageGapClass(
-              prevMsg?.createdAt,
-              m.createdAt,
-              Boolean(prevMsg && prevMsg.type !== 'system' && m.type !== 'system' && prevMsg.senderId === m.senderId)
-            );
+            const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
+            const showDateDivider = !prevMsg || !isSameCalendarDay(prevMsg.createdAt, m.createdAt);
+            const nextStartsNewDay = !nextMsg || !isSameCalendarDay(m.createdAt, nextMsg.createdAt);
+            const gapClass = showDateDivider
+              ? 'mt-1'
+              : getMessageGapClass(
+                  prevMsg?.createdAt,
+                  m.createdAt,
+                  Boolean(prevMsg && prevMsg.type !== 'system' && m.type !== 'system' && prevMsg.senderId === m.senderId)
+                );
             if (m.type === 'system') {
               return (
-                <div key={m.messageId} className={`text-center text-xs text-slate-500 py-1 ${gapClass}`}>
-                  {m.text}
-                </div>
+                <React.Fragment key={m.messageId}>
+                  {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(m.createdAt)} />}
+                  <div className={`text-center text-xs text-slate-500 py-1 ${gapClass}`}>
+                    {m.text}
+                  </div>
+                </React.Fragment>
               );
             }
             const isMine = m.senderId === user?.uid;
+            const isFirstInGroup =
+              showDateDivider ||
+              !prevMsg ||
+              prevMsg.type === 'system' ||
+              prevMsg.senderId !== m.senderId ||
+              m.createdAt - prevMsg.createdAt >= 5 * 60 * 1000;
+            const isLastInGroup =
+              nextStartsNewDay ||
+              !nextMsg ||
+              nextMsg.type === 'system' ||
+              nextMsg.senderId !== m.senderId ||
+              nextMsg.createdAt - m.createdAt >= 5 * 60 * 1000;
             const isSelected = selectedMsgIds.includes(m.messageId);
+            const isHighlighted = highlightedMsgId === m.messageId;
             const photoList = m.type === 'image' && !m.deletedAt ? getMessagePhotoList(m) : [];
             const hasPhotos = photoList.length > 0;
             const isPurePhotoBubble = hasPhotos && !m.text;
+            const bubbleCornerClass = isMine
+              ? `${!isFirstInGroup ? 'rounded-tr-[6px] ' : ''}${
+                  isLastInGroup ? 'rounded-br-[4px]' : 'rounded-br-[6px]'
+                }`
+              : `${!isFirstInGroup ? 'rounded-tl-[6px] ' : ''}${
+                  isLastInGroup ? 'rounded-bl-[4px]' : 'rounded-bl-[6px]'
+                }`;
+            const showTail = isLastInGroup && !m.deletedAt && !isPurePhotoBubble;
             return (
-              <div
-                key={m.messageId}
-                {...getItemProps(m.messageId, !m.deletedAt)}
-                className={`group flex items-end gap-2.5 select-none transition-colors ${gapClass} ${
-                  isMine ? 'justify-end' : 'justify-start'
-                } ${isSelected ? 'bg-sky-500/10 dark:bg-sky-400/10 rounded-2xl px-2 py-1' : ''}`}
-              >
-                {isSelectionMode && !m.deletedAt && !isMine && (
-                  <span
-                    className={`w-5 h-5 rounded-full border shrink-0 mb-1 flex items-center justify-center ${
-                      isSelected
-                        ? 'bg-sky-600 border-sky-600 text-white'
-                        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
-                    }`}
-                  >
-                    {isSelected && <Check className="w-3 h-3" />}
-                  </span>
-                )}
-                {!isMine && (
-                  <Link to={`/u/${m.sender?.username || m.senderId}`} className="shrink-0 mt-1 self-start">
-                    <Avatar
-                      src={m.sender?.photoURL}
-                      name={m.sender?.displayName || 'User'}
-                      size="xs"
-                      storyCount={m.sender?.storyCount}
-                      hasUnviewedStories={m.sender?.hasUnviewedStories}
-                    />
-                  </Link>
-                )}
-                <div className={`relative max-w-[80%] sm:max-w-[65%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+              <React.Fragment key={m.messageId}>
+                {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(m.createdAt)} />}
+                <SwipeToReplyRow
+                  disabled={Boolean(m.deletedAt) || isSelectionMode}
+                  onReply={() => {
+                    setEditingMsg(null);
+                    setReplyTo(m);
+                    setActiveMenu(null);
+                    setTimeout(() => composerInputRef.current?.focus(), 0);
+                  }}
+                >
                   <div
-                    data-msg-bubble-id={m.messageId}
+                    {...getItemProps(m.messageId, !m.deletedAt)}
                     onClick={(e) => {
                       if (m.deletedAt || isSelectionMode) return;
                       const target = e.target as HTMLElement | null;
-                      if (target?.closest('a, button, img[data-lightbox="true"]')) return;
-                      setActiveMenu((prev) => (prev === m.messageId ? null : m.messageId));
+                      if (target?.closest('a, button, img[data-lightbox="true"], [data-lightbox="true"]')) return;
+                      const bubbleEl = e.currentTarget.querySelector(`[data-msg-bubble-id="${m.messageId}"]`);
+                      const rect = (bubbleEl instanceof HTMLElement ? bubbleEl : e.currentTarget).getBoundingClientRect();
+                      setActiveMenu((prev) =>
+                        prev?.msgId === m.messageId
+                          ? null
+                          : {
+                              msgId: m.messageId,
+                              anchorRect: {
+                                top: rect.top,
+                                bottom: rect.bottom,
+                                left: rect.left,
+                                right: rect.right,
+                                width: rect.width,
+                                height: rect.height,
+                              },
+                            }
+                      );
                     }}
-                    className={`relative w-fit max-w-full rounded-2xl text-sm ${
-                      hasPhotos
-                        ? isPurePhotoBubble && isMine && !m.replyTo
-                          ? 'p-0.5'
-                          : 'p-1'
-                        : 'px-3.5 py-2.5'
-                    } ${
+                    className={`group flex items-end gap-2 select-none transition-colors ${gapClass} ${
                       !m.deletedAt && !isSelectionMode ? 'cursor-pointer ' : ''
                     }${
-                      isSelected ? 'ring-2 ring-sky-500 ' : ''
-                    }${
-                      m.deletedAt
-                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 italic'
-                        : isMine
-                          ? 'bg-sky-600 text-white rounded-br-md'
-                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-bl-md'
-                    }`}
+                      isMine ? 'justify-end' : 'justify-start'
+                    } ${isSelected ? 'bg-sky-500/10 dark:bg-sky-400/10 rounded-2xl px-2 py-1' : ''}`}
                   >
-                    {!isMine && !m.deletedAt && (
-                      <Link
-                        to={`/u/${m.sender?.username || m.senderId}`}
-                        className={`block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-1 hover:underline ${
-                          hasPhotos ? 'px-2 pt-1' : ''
+                    {isSelectionMode && !m.deletedAt && !isMine && (
+                      <span
+                        className={`w-5 h-5 rounded-full border shrink-0 mb-1 flex items-center justify-center ${
+                          isSelected
+                            ? 'bg-sky-600 border-sky-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
                         }`}
                       >
-                        {m.sender?.displayName || 'Member'}
-                      </Link>
+                        {isSelected && <Check className="w-3 h-3" />}
+                      </span>
                     )}
-
-                    {m.replyTo && !m.deletedAt && (
+                    {!isMine && (
+                      isLastInGroup ? (
+                        <Link to={`/u/${m.sender?.username || m.senderId}`} className="shrink-0 self-end">
+                          <Avatar
+                            src={m.sender?.photoURL}
+                            name={m.sender?.displayName || 'User'}
+                            size="xs"
+                            storyCount={m.sender?.storyCount}
+                            hasUnviewedStories={m.sender?.hasUnviewedStories}
+                          />
+                        </Link>
+                      ) : (
+                        <span className="w-7 shrink-0" aria-hidden="true" />
+                      )
+                    )}
+                    <div className={`relative max-w-[80%] sm:max-w-[65%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                       <div
-                        className={`mb-1.5 px-2.5 py-1.5 rounded-xl text-xs ${
-                          isMine ? 'bg-sky-700/60 text-sky-50' : 'bg-slate-100 dark:bg-slate-800'
+                        data-msg-bubble-id={m.messageId}
+                        className={`relative w-fit max-w-full rounded-[18px] text-[14.5px] leading-[1.35] shadow-2xs transition-all duration-300 ${
+                          hasPhotos
+                            ? isPurePhotoBubble && isMine && !m.replyTo && !m.forwardedFrom
+                              ? 'p-0.5'
+                              : 'p-1'
+                            : 'px-3 py-1.5'
+                        } ${
+                          isSelected ? 'ring-2 ring-sky-500 ' : isHighlighted ? 'ring-2 ring-sky-400 scale-[1.01] ' : ''
+                        }${
+                          m.deletedAt
+                            ? 'bg-slate-200/70 dark:bg-slate-800/70 text-slate-500 italic'
+                            : isMine
+                              ? `bg-sky-600 text-white ${bubbleCornerClass}`
+                              : `bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 ${bubbleCornerClass}`
                         }`}
                       >
-                        <p className="font-semibold">{m.replyTo.senderName}</p>
-                        <p className="truncate">{m.replyTo.text}</p>
-                      </div>
-                    )}
-
-                    {hasPhotos && (
-                      <MessagePhotoGrid
-                        images={photoList}
-                        alt={m.text || 'Group photo'}
-                        onOpenPhoto={(images, index) => {
-                          setActiveMenu(null);
-                          setLightboxState({ images, index });
-                        }}
-                      />
-                    )}
-                    {m.text && (
-                      <p
-                        className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
-                          hasPhotos ? 'px-2.5 pt-1.5' : ''
-                        }`}
-                      >
-                        {m.deletedAt ? (
-                          m.text
-                        ) : (
-                          <MentionText
-                            text={m.text}
-                            linkClassName={
+                        {showTail && (
+                          <svg
+                            viewBox="0 0 11 20"
+                            width="9"
+                            height="16"
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute bottom-0 ${
                               isMine
-                                ? 'font-semibold underline decoration-sky-200/80 underline-offset-2 hover:text-sky-100'
-                                : 'font-semibold text-sky-600 dark:text-sky-400 hover:underline'
-                            }
+                                ? '-right-[6px] text-sky-600'
+                                : '-left-[6px] scale-x-[-1] text-white dark:text-slate-800'
+                            }`}
+                          >
+                            <path d="M0 0h3.5c0 9.5 2 15.5 7.5 19.5.3.2.1.5-.4.5H0V0z" fill="currentColor" />
+                          </svg>
+                        )}
+                        {!isMine && isFirstInGroup && !m.deletedAt && (
+                          <Link
+                            to={`/u/${m.sender?.username || m.senderId}`}
+                            className={`block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-0.5 hover:underline ${
+                              hasPhotos ? 'px-2 pt-1' : ''
+                            }`}
+                          >
+                            {m.sender?.displayName || 'Member'}
+                          </Link>
+                        )}
+
+                        {m.forwardedFrom && !m.deletedAt && (
+                          <p
+                            className={`text-[11px] mb-1 ${hasPhotos ? 'px-2 pt-0.5' : ''} ${
+                              isMine ? 'text-sky-100' : 'text-sky-600 dark:text-sky-400'
+                            }`}
+                          >
+                            Forwarded from {m.forwardedFrom.name}
+                          </p>
+                        )}
+
+                        {m.replyTo && !m.deletedAt && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              scrollToMessage(m.replyTo!.messageId);
+                            }}
+                            className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs border-l-2 transition-colors ${
+                              isMine
+                                ? 'bg-sky-700/60 hover:bg-sky-700/80 text-sky-50 border-sky-200/80'
+                                : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border-sky-500'
+                            }`}
+                          >
+                            <p className="font-semibold truncate">{m.replyTo.senderName}</p>
+                            <p className="truncate opacity-90">{m.replyTo.text}</p>
+                          </button>
+                        )}
+
+                        {hasPhotos && (
+                          <MessagePhotoGrid
+                            images={photoList}
+                            alt={m.text || 'Group photo'}
+                            onOpenPhoto={(images, index) => {
+                              setActiveMenu(null);
+                              setLightboxState({ images, index });
+                            }}
                           />
                         )}
-                      </p>
-                    )}
-                    {isPurePhotoBubble ? (
-                      <p className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-slate-950/60 backdrop-blur-[2px] text-white text-[10px] tabular-nums">
-                        {m.editedAt ? 'edited · ' : ''}
-                        {formatMessageTime(m.createdAt)}
-                      </p>
-                    ) : (
-                      <p
-                        className={`mt-1 text-[10px] text-right tabular-nums ${
-                          hasPhotos ? 'px-2.5 pb-1' : ''
-                        } ${isMine ? 'text-sky-100/80' : 'text-slate-400'}`}
+                        {m.text && (
+                          <div
+                            className={`flow-root ${
+                              hasPhotos ? 'px-2 py-1' : ''
+                            }`}
+                          >
+                            <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                              {m.deletedAt ? (
+                                m.text
+                              ) : (
+                                <MentionText
+                                  text={m.text}
+                                  linkClassName={
+                                    isMine
+                                      ? 'font-semibold underline decoration-sky-200/80 underline-offset-2 hover:text-sky-100'
+                                      : 'font-semibold text-sky-600 dark:text-sky-400 hover:underline'
+                                  }
+                                />
+                              )}
+                            </span>
+                            <span
+                              className={`float-right ml-2.5 mt-[5px] inline-flex items-center gap-1 text-[10.5px] leading-none tabular-nums select-none ${
+                                isMine ? 'text-sky-100/85' : 'text-slate-400 dark:text-slate-400'
+                              }`}
+                            >
+                              {m.editedAt && <span>edited</span>}
+                              <span>{formatMessageTime(m.createdAt)}</span>
+                            </span>
+                          </div>
+                        )}
+                        {isPurePhotoBubble ? (
+                          <p className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-slate-950/60 backdrop-blur-[2px] text-white text-[10px] tabular-nums">
+                            {m.editedAt ? 'edited · ' : ''}
+                            {formatMessageTime(m.createdAt)}
+                          </p>
+                        ) : !m.text ? (
+                          <p
+                            className={`mt-1 text-[10.5px] text-right tabular-nums ${
+                              hasPhotos ? 'px-2 pb-1' : ''
+                            } ${isMine ? 'text-sky-100/85' : 'text-slate-400'}`}
+                          >
+                            {m.editedAt ? 'edited · ' : ''}
+                            {formatMessageTime(m.createdAt)}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      {Object.keys(m.reactions).length > 0 && (
+                        <div className={`mt-1 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
+                          {Object.entries(m.reactions).map(([em, uids]) => {
+                            const active = user ? uids.includes(user.uid) : false;
+                            return (
+                              <button
+                                key={em}
+                                onClick={() =>
+                                  void apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages/${m.messageId}/react`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ emoji: em }),
+                                  }).then((res) => {
+                                    if (res?.message) {
+                                      setMessages((prev) =>
+                                        prev.map((item) => (item.messageId === res.message.messageId ? res.message : item))
+                                      );
+                                    }
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
+                                  active
+                                    ? 'bg-sky-100 dark:bg-sky-950 ring-1 ring-sky-400/60 text-sky-700 dark:text-sky-300'
+                                    : 'bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-300 shadow-2xs'
+                                }`}
+                              >
+                                {em} <span className="tabular-nums">{uids.length}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    {isSelectionMode && !m.deletedAt && isMine && (
+                      <span
+                        className={`w-5 h-5 rounded-full border shrink-0 mb-1 flex items-center justify-center ${
+                          isSelected
+                            ? 'bg-sky-600 border-sky-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                        }`}
                       >
-                        {m.editedAt ? 'edited · ' : ''}
-                        {formatMessageTime(m.createdAt)}
-                      </p>
+                        {isSelected && <Check className="w-3 h-3" />}
+                      </span>
                     )}
                   </div>
-
-                  {Object.keys(m.reactions).length > 0 && (
-                    <div className={`mt-1 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
-                      {Object.entries(m.reactions).map(([em, uids]) => (
-                        <button
-                          key={em}
-                          onClick={() =>
-                            void apiFetch(`/api/groups/${groupId}/messages/${m.messageId}/react`, {
-                              method: 'POST',
-                              body: JSON.stringify({ emoji: em }),
-                            })
-                          }
-                          className="px-2 py-0.5 rounded-full text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                        >
-                          {em} {uids.length}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {activeMenu === m.messageId && !m.deletedAt && !isSelectionMode && (
-                    <div
-                      data-msg-menu="true"
-                      data-no-longpress="true"
-                      className={`mt-1.5 w-44 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-1.5 text-xs z-20 ${
-                        isMine ? 'ml-auto' : ''
-                      }`}
-                    >
-                      <div className="flex justify-between px-2 py-1 border-b border-slate-100 dark:border-slate-800">
-                        {QUICK_EMOJIS.map((em) => (
-                          <button
-                            key={em}
-                            type="button"
-                            onClick={() => {
-                              void apiFetch(`/api/groups/${groupId}/messages/${m.messageId}/react`, {
-                                method: 'POST',
-                                body: JSON.stringify({ emoji: em }),
-                              });
-                              setActiveMenu(null);
-                            }}
-                          >
-                            {em}
-                          </button>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(m);
-                          setActiveMenu(null);
-                          setTimeout(() => composerInputRef.current?.focus(), 0);
-                        }}
-                        className="w-full px-3 py-1.5 text-left rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2"
-                      >
-                        <Reply className="w-3.5 h-3.5" /> Reply
-                      </button>
-                      {m.text && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void copyTextToClipboard(m.text).then((ok) => {
-                              showToast(ok ? 'Copied to clipboard' : 'Copy not supported in this browser', ok ? 'success' : 'error');
-                            });
-                            setActiveMenu(null);
-                          }}
-                          className="w-full px-3 py-1.5 text-left rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2"
-                        >
-                          <Copy className="w-3.5 h-3.5" /> Copy text
-                        </button>
-                      )}
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void apiFetch(`/api/groups/${groupId}/pin`, {
-                              method: 'POST',
-                              body: JSON.stringify({ messageId: m.messageId }),
-                            });
-                            setActiveMenu(null);
-                          }}
-                          className="w-full px-3 py-1.5 text-left rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2"
-                        >
-                          <Pin className="w-3.5 h-3.5" /> Pin message
-                        </button>
-                      )}
-                      {isMine && m.type === 'text' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingMsg(m);
-                            setText(m.text);
-                            setActiveMenu(null);
-                            setTimeout(() => composerInputRef.current?.focus(), 0);
-                          }}
-                          className="w-full px-3 py-1.5 text-left rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" /> Edit
-                        </button>
-                      )}
-                      {(isMine || isAdmin) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void apiFetch(`/api/groups/${groupId}/messages/${m.messageId}`, { method: 'DELETE' });
-                            setActiveMenu(null);
-                          }}
-                          className="w-full px-3 py-1.5 text-left rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Delete
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {isSelectionMode && !m.deletedAt && isMine && (
-                  <span
-                    className={`w-5 h-5 rounded-full border shrink-0 mb-1 flex items-center justify-center ${
-                      isSelected
-                        ? 'bg-sky-600 border-sky-600 text-white'
-                        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
-                    }`}
-                  >
-                    {isSelected && <Check className="w-3 h-3" />}
-                  </span>
-                )}
-              </div>
+                </SwipeToReplyRow>
+              </React.Fragment>
             );
           })
         )}
@@ -1127,6 +1209,7 @@ export function GroupChatPage() {
         }}
         onSubmit={handleSend}
         onAttachFiles={(files) => stageImageFiles(files)}
+        onOpenCamera={() => setCameraOpen(true)}
         placeholder={
           editingMsg
             ? 'Edit message'
@@ -1137,6 +1220,130 @@ export function GroupChatPage() {
         disabled={sending}
         canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
         isEditing={Boolean(editingMsg)}
+      />
+
+      {(() => {
+        const activeMenuMsg = activeMenu
+          ? messages.find((item) => item.messageId === activeMenu.msgId && !item.deletedAt && item.type !== 'system') || null
+          : null;
+        if (!activeMenu || !activeMenuMsg || isSelectionMode) return null;
+        const menuIsMine = activeMenuMsg.senderId === user?.uid;
+        const menuActions: OverlayMenuAction[] = [
+          {
+            id: 'reply',
+            label: 'Reply',
+            icon: <Reply className="w-3.5 h-3.5" />,
+            onClick: () => {
+              setReplyTo(activeMenuMsg);
+              setTimeout(() => composerInputRef.current?.focus(), 0);
+            },
+          },
+        ];
+        if (activeMenuMsg.text) {
+          menuActions.push({
+            id: 'copy',
+            label: 'Copy text',
+            icon: <Copy className="w-3.5 h-3.5" />,
+            onClick: () => {
+              void copyTextToClipboard(activeMenuMsg.text).then((ok) => {
+                showToast(ok ? 'Copied to clipboard' : 'Copy not supported in this browser', ok ? 'success' : 'error');
+              });
+            },
+          });
+        }
+        menuActions.push({
+          id: 'forward',
+          label: 'Forward',
+          icon: <Forward className="w-3.5 h-3.5" />,
+          onClick: () => setForwardMsg(activeMenuMsg),
+        });
+        if (isAdmin) {
+          menuActions.push({
+            id: 'pin',
+            label: 'Pin message',
+            icon: <Pin className="w-3.5 h-3.5" />,
+            onClick: () => {
+              void apiFetch(`/api/groups/${groupId}/pin`, {
+                method: 'POST',
+                body: JSON.stringify({ messageId: activeMenuMsg.messageId }),
+              });
+            },
+          });
+        }
+        if (menuIsMine && activeMenuMsg.type === 'text') {
+          menuActions.push({
+            id: 'edit',
+            label: 'Edit',
+            icon: <Edit3 className="w-3.5 h-3.5" />,
+            onClick: () => {
+              setEditingMsg(activeMenuMsg);
+              setText(activeMenuMsg.text);
+              setTimeout(() => composerInputRef.current?.focus(), 0);
+            },
+          });
+        }
+        if (menuIsMine || isAdmin) {
+          menuActions.push({
+            id: 'delete',
+            label: 'Delete',
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            destructive: true,
+            onClick: () => {
+              void apiFetch(`/api/groups/${groupId}/messages/${activeMenuMsg.messageId}`, { method: 'DELETE' });
+            },
+          });
+        }
+        const selectedEmoji = user
+          ? Object.entries(activeMenuMsg.reactions || {}).find(([, uids]) => uids.includes(user.uid))?.[0] || null
+          : null;
+
+        return (
+          <MessageOverlayMenu
+            open={true}
+            anchorRect={activeMenu.anchorRect}
+            align={menuIsMine ? 'right' : 'left'}
+            emojis={QUICK_EMOJIS}
+            selectedEmoji={selectedEmoji}
+            onSelectEmoji={(em) => {
+              void apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages/${activeMenuMsg.messageId}/react`, {
+                method: 'POST',
+                body: JSON.stringify({ emoji: em }),
+              }).then((res) => {
+                if (res?.message) {
+                  setMessages((prev) =>
+                    prev.map((item) => (item.messageId === res.message.messageId ? res.message : item))
+                  );
+                }
+              });
+            }}
+            actions={menuActions}
+            onClose={() => setActiveMenu(null)}
+          />
+        );
+      })()}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        sending={sendingCamera}
+        onClose={() => setCameraOpen(false)}
+        onSendPhoto={sendCameraPhoto}
+        onStagePhoto={(file) => stageImageFiles([file])}
+      />
+
+      <ForwardModal
+        open={Boolean(forwardMsg)}
+        payload={
+          forwardMsg
+            ? {
+                type: forwardMsg.type === 'image' ? 'image' : 'text',
+                text: forwardMsg.text,
+                imageURL: forwardMsg.imageURL,
+                imageURLs: getMessagePhotoList(forwardMsg),
+                senderName: forwardMsg.sender?.displayName || group?.name || 'Group Member',
+              }
+            : null
+        }
+        onClose={() => setForwardMsg(null)}
       />
 
       <ImageLightbox

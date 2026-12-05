@@ -14,10 +14,12 @@ import {
   Loader2,
   LogOut,
   Radio,
+  Search,
   Share2,
   Shield,
   Trash2,
   UserMinus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiFetch, uploadImageWithProgress } from '../lib/api';
@@ -26,11 +28,16 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Channel, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
-import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
+import { EntityName, OfficialBadge, VerifiedBadge, OfficialVerificationNotice } from '../components/EntityBadges';
 import { ConfirmDialog, ReportModal } from '../components/Modals';
 
 interface AdminEntry extends UserPublic {
   isChannelOwner: boolean;
+}
+
+interface SubscriberEntry extends UserPublic {
+  isChannelOwner?: boolean;
+  isChannelAdmin?: boolean;
 }
 
 export function ChannelInfoPage() {
@@ -43,6 +50,8 @@ export function ChannelInfoPage() {
 
   const [channel, setChannel] = useState<Channel | null>(null);
   const [admins, setAdmins] = useState<AdminEntry[]>([]);
+  const [subscribers, setSubscribers] = useState<SubscriberEntry[]>([]);
+  const [subFilter, setSubFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -79,8 +88,24 @@ export function ChannelInfoPage() {
       if (user) {
         const admRes = await apiFetch<{ admins: AdminEntry[] }>(`/api/channels/${res.channel.channelId}/admins`);
         setAdmins(admRes.admins);
+
+        const canSeeSubscribers =
+          res.channel.ownerId === user.uid || res.channel.myRole === 'admin' || user.isOwner;
+        if (canSeeSubscribers) {
+          try {
+            const subRes = await apiFetch<{ subscribers: SubscriberEntry[] }>(
+              `/api/channels/${res.channel.channelId}/subscribers`
+            );
+            setSubscribers(subRes.subscribers);
+          } catch {
+            setSubscribers([]);
+          }
+        } else {
+          setSubscribers([]);
+        }
       } else {
         setAdmins([]);
+        setSubscribers([]);
       }
     } catch (err) {
       setChannel(null);
@@ -208,6 +233,21 @@ export function ChannelInfoPage() {
       showToast(err instanceof Error ? err.message : 'Failed to update channel', 'error');
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const toggleBadge = async (patch: { isOfficial?: boolean; isVerified?: boolean }) => {
+    if (!channel) return;
+    try {
+      const res = await apiFetch<{ channel: Channel }>(`/api/channels/${channel.channelId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setChannel(res.channel);
+      showToast('Channel badge updated successfully!', 'success');
+      outletCtx?.refreshSidebar?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update badge', 'error');
     }
   };
 
@@ -407,6 +447,35 @@ export function ChannelInfoPage() {
           {channel.isOfficial && (
             <div className="px-5 sm:px-7 pb-4">
               <OfficialVerificationNotice />
+            </div>
+          )}
+
+          {(isOwner || user?.isOwner) && (
+            <div className="px-5 sm:px-7 pt-3 pb-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleBadge({ isOfficial: !channel.isOfficial })}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                  channel.isOfficial
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <OfficialBadge size={14} />
+                <span>{channel.isOfficial ? 'Official Badge: On' : '+ Official Badge'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleBadge({ isVerified: !channel.isVerified })}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                  channel.isVerified
+                    ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <VerifiedBadge size={14} />
+                <span>{channel.isVerified ? 'Verified Badge: On' : '+ Verified Badge'}</span>
+              </button>
             </div>
           )}
 
@@ -669,6 +738,78 @@ export function ChannelInfoPage() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Channel Subscribers List (Owner & Admins ONLY) */}
+        {user && (canPublish || user.isOwner) && (
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-sky-600" />
+                <span>Subscribers ({subscribers.length})</span>
+              </h3>
+            </div>
+
+            {subscribers.length > 5 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={subFilter}
+                  onChange={(e) => setSubFilter(e.target.value)}
+                  placeholder="Search subscribers..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+              </div>
+            )}
+
+            {subscribers.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">No subscribers yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+                {subscribers
+                  .filter((sub) => {
+                    const q = subFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      sub.displayName.toLowerCase().includes(q) ||
+                      sub.username.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((sub) => (
+                    <Link
+                      key={sub.uid}
+                      to={`/u/${sub.username}`}
+                      className="py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-lg px-1 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar
+                          src={sub.photoURL}
+                          name={sub.displayName}
+                          size="sm"
+                          isOnline={sub.isOnline}
+                          storyCount={sub.storyCount}
+                          hasUnviewedStories={sub.hasUnviewedStories}
+                        />
+                        <div className="min-w-0">
+                          <EntityName
+                            name={sub.displayName}
+                            isOfficial={sub.isOfficial}
+                            isVerified={sub.isVerified}
+                            badgeSize={14}
+                            nameClassName="text-sm font-medium text-slate-900 dark:text-white"
+                          />
+                          <p className="text-xs text-slate-500 font-mono truncate">
+                            @{sub.username}
+                            {sub.isChannelOwner ? ' · owner' : sub.isChannelAdmin ? ' · admin' : ''}
+                          </p>
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </div>

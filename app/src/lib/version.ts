@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.1.3';
+export const APP_VERSION = '1.1.4';
 
 export function normalizeVersionString(raw: string): string {
   return String(raw || '').trim().replace(/^v/i, '');

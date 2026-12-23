@@ -3072,7 +3072,7 @@ function getPublicBotApiSpec(origin) {
     version: "1.0.0",
     botMother: "@botmother",
     baseUrl: `${origin}/bot<TOKEN>/<METHOD>`,
-    tokenFormat: "[bot_id]:[26_letters_using_A-Z,a-z,0-9]",
+    tokenFormat: "[bot_id]:[26_chars_A-Za-z0-9]",
     deepLinkFormat: `${origin}/b/<bot_username>?start=<payload>`,
     methods: [
       "getMe",

@@ -88,6 +88,7 @@ const API_METHODS = [
 export function BotDocsPage() {
   const { showToast } = useToast();
   const [promptCopied, setPromptCopied] = useState(false);
+  const [copiedCard, setCopiedCard] = useState<'endpoint' | 'deeplink' | null>(null);
   const [lang, setLang] = useState<'python' | 'node'>('python');
 
   const origin = useMemo(
@@ -128,7 +129,7 @@ Write clean, production-ready **Node.js / TypeScript** bot code targeting the ex
 - \`getMe\` — returns bot id, username, first_name, about, description
 - \`getChat\` — params: \`{ chat_id }\` (accepts chat_.../grp_.../chn_..., @username, or 8/10-digit numeric ID)
 - \`sendMessage\` — params: \`{ chat_id, text, reply_to_message_id?, reply_markup? }\`
-- \`sendPhoto\` — params: \`{ chat_id, photo (multipart file | base64 data URL | public image URL), caption?, reply_markup? }\` (hosted via ImgBB API)
+- \`sendPhoto\` — params: \`{ chat_id, photo (multipart file | base64 data URL | public image URL), caption?, reply_markup? }\`
 - \`editMessageText\` — params: \`{ chat_id, message_id, text, reply_markup? }\`
 - \`editMessageReplyMarkup\` — params: \`{ chat_id, message_id, reply_markup }\`
 - \`deleteMessage\` — params: \`{ chat_id, message_id }\`
@@ -317,6 +318,18 @@ poll();`;
     }
   };
 
+  const apiEndpointUrl = `${origin}/bot<TOKEN>/<METHOD>`;
+  const deepLinkUrl = `${origin}/b/<username>?start=ref123`;
+
+  const handleCopyCard = async (key: 'endpoint' | 'deeplink', value: string, label: string) => {
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
+      setCopiedCard(key);
+      showToast(`${label} copied!`, 'success');
+      setTimeout(() => setCopiedCard((prev) => (prev === key ? null : prev)), 1800);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Sticky Header */}
@@ -350,7 +363,7 @@ poll();`;
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
             Build interactive bots with Telegram-style slash command menus, inline keyboards, custom reply keyboards,
-            ImgBB photo hosting, real-time webhooks, and long polling. Create and manage your bots directly inside
+            secure photo messaging, real-time webhooks, and long polling. Create and manage your bots directly inside
             ChatBoat with <Link to="/b/botmother" className="font-mono text-sky-600 dark:text-sky-400 hover:underline">@botmother</Link>.
           </p>
 
@@ -364,22 +377,62 @@ poll();`;
                 [bot_id]:[26_chars_A-Za-z0-9]
               </p>
             </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
-                <Send className="w-3.5 h-3.5" />
-                <span>API Endpoint</span>
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                  <Send className="w-3.5 h-3.5" />
+                  <span>API Endpoint</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCard('endpoint', apiEndpointUrl, 'API Endpoint')}
+                  aria-label="Copy API Endpoint"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-950/60 dark:hover:text-sky-400 transition-colors shrink-0"
+                >
+                  {copiedCard === 'endpoint' ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-500" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
               </div>
               <p className="font-mono text-[11.5px] text-slate-800 dark:text-slate-200 break-all">
-                {origin}/bot&lt;TOKEN&gt;/&lt;METHOD&gt;
+                {apiEndpointUrl}
               </p>
             </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
-                <Link2 className="w-3.5 h-3.5" />
-                <span>Bot Deep Link</span>
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Bot Deep Link</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCard('deeplink', deepLinkUrl, 'Bot Deep Link')}
+                  aria-label="Copy Bot Deep Link"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-950/60 dark:hover:text-sky-400 transition-colors shrink-0"
+                >
+                  {copiedCard === 'deeplink' ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-500" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
               </div>
               <p className="font-mono text-[11.5px] text-slate-800 dark:text-slate-200 break-all">
-                {origin}/b/&lt;username&gt;?start=ref123
+                {deepLinkUrl}
               </p>
             </div>
           </div>

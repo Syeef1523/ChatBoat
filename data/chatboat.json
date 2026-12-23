@@ -1,7 +1,7 @@
 {
   "meta": {
-    "updatedAt": 1797960896963,
-    "revision": 4244
+    "updatedAt": 1798025524370,
+    "revision": 4416
   },
   "users": {
     "usr_957cf9d0b97d2fe42048": {
@@ -26,8 +26,8 @@
       "isOwner": true,
       "isBot": false,
       "isNonRepliable": false,
-      "isOnline": false,
-      "lastSeen": 1797960838233,
+      "isOnline": true,
+      "lastSeen": 1798025524369,
       "themePreference": "system",
       "language": "en",
       "notificationPrefs": {
@@ -117,7 +117,7 @@
       "isBot": false,
       "isNonRepliable": false,
       "isOnline": false,
-      "lastSeen": 1797956687069,
+      "lastSeen": 1798025520827,
       "themePreference": "system",
       "language": "en",
       "notificationPrefs": {
@@ -362,7 +362,7 @@
       },
       "chatCategories": [],
       "createdAt": 1797958884489,
-      "updatedAt": 1797958884489
+      "updatedAt": 1798022037927
     }
   },
   "usernameRegistry": {
@@ -460,50 +460,14 @@
       "lastActiveAt": 1796719283649,
       "isOnline": true
     },
-    "sess_4ff8be7d4cf25e01839e": {
-      "sessionId": "sess_4ff8be7d4cf25e01839e",
-      "uid": "usr_957cf9d0b97d2fe42048",
-      "userAgent": "Mozilla/5.0 (Linux; Android 9; MRD-LX2 Build/HUAWEIMRD-LX2; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/138.0.7204.179 Mob",
-      "ip": "127.0.0.1",
-      "createdAt": 1796655088116,
-      "lastActiveAt": 1797924088440,
-      "isOnline": false
-    },
-    "sess_e0b6cc17c79835493a1f": {
-      "sessionId": "sess_e0b6cc17c79835493a1f",
-      "uid": "usr_957cf9d0b97d2fe42048",
-      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36",
-      "ip": "127.0.0.1",
-      "createdAt": 1796719283908,
-      "lastActiveAt": 1797836733685,
-      "isOnline": true
-    },
-    "sess_3b1fa198050e416e0bf2": {
-      "sessionId": "sess_3b1fa198050e416e0bf2",
-      "uid": "usr_957cf9d0b97d2fe42048",
-      "userAgent": "Mozilla/5.0 (Linux; Android 15; moto g45 5G Build/V1UGS35H.75-14-9-3-1-6; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.",
-      "ip": "127.0.0.1",
-      "createdAt": 1796799212919,
-      "lastActiveAt": 1796799353177,
-      "isOnline": true
-    },
     "sess_9c753535b4eae824c347": {
       "sessionId": "sess_9c753535b4eae824c347",
       "uid": "usr_957cf9d0b97d2fe42048",
       "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
       "ip": "169.254.169.126",
       "createdAt": 1797849804966,
-      "lastActiveAt": 1797960837108,
+      "lastActiveAt": 1798022330946,
       "isOnline": false
-    },
-    "sess_3a363fb577d193a70223": {
-      "sessionId": "sess_3a363fb577d193a70223",
-      "uid": "usr_957cf9d0b97d2fe42048",
-      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
-      "ip": "169.254.169.126",
-      "createdAt": 1797849918519,
-      "lastActiveAt": 1797959369073,
-      "isOnline": true
     },
     "sess_e022a04ae4ac1e5836fe": {
       "sessionId": "sess_e022a04ae4ac1e5836fe",
@@ -511,25 +475,25 @@
       "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
       "ip": "169.254.169.126",
       "createdAt": 1797924029891,
-      "lastActiveAt": 1797956382943,
+      "lastActiveAt": 1798025506206,
       "isOnline": false
     },
-    "sess_3e684f0ff873154d6c88": {
-      "sessionId": "sess_3e684f0ff873154d6c88",
+    "sess_81e39e22a2a53779fad0": {
+      "sessionId": "sess_81e39e22a2a53779fad0",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
+      "ip": "103.148.213.69",
+      "createdAt": 1798023996158,
+      "lastActiveAt": 1798024554013,
+      "isOnline": false
+    },
+    "sess_339607cf547fe0ec5a69": {
+      "sessionId": "sess_339607cf547fe0ec5a69",
       "uid": "usr_957cf9d0b97d2fe42048",
       "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
       "ip": "169.254.169.126",
-      "createdAt": 1797943867208,
-      "lastActiveAt": 1797955813370,
-      "isOnline": true
-    },
-    "sess_32eda78186c3d47e551f": {
-      "sessionId": "sess_32eda78186c3d47e551f",
-      "uid": "usr_957cf9d0b97d2fe42048",
-      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
-      "ip": "127.0.0.1",
-      "createdAt": 1797958721595,
-      "lastActiveAt": 1797959448009,
+      "createdAt": 1798025161392,
+      "lastActiveAt": 1798025524369,
       "isOnline": true
     }
   },
@@ -782,6 +746,28 @@
       "unreadCounts": {
         "usr_957cf9d0b97d2fe42048": 0,
         "bot_cb_botmother": 17
+      },
+      "pinnedBy": {},
+      "archivedBy": {},
+      "mutedBy": {},
+      "clearedAt": {},
+      "deletedFor": {},
+      "pinnedMessageId": null
+    },
+    "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048": {
+      "chatId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+      "participants": [
+        "bot_c9d8350e112bd73cc205",
+        "usr_957cf9d0b97d2fe42048"
+      ],
+      "createdAt": 1798022058501,
+      "lastMessage": "**Name:** Syeef\n**Verified:** Yes (Official)\n**Mobile:** `+888 000 000`\n**Username:** @monk\n**User ID:** `01010011`",
+      "lastMessageType": "text",
+      "lastMessageSenderId": "usr_957cf9d0b97d2fe42048",
+      "lastMessageAt": 1798024356638,
+      "unreadCounts": {
+        "usr_957cf9d0b97d2fe42048": 0,
+        "bot_c9d8350e112bd73cc205": 4
       },
       "pinnedBy": {},
       "archivedBy": {},
@@ -4989,6 +4975,68 @@
         "deletedAt": null,
         "deletedFor": []
       }
+    ],
+    "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048": [
+      {
+        "messageId": "msg_621eac170113965a1733",
+        "chatId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "/start",
+        "imageURL": "",
+        "imageURLs": [],
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1798022066761,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_61fa271186b856d79aca",
+        "chatId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "senderId": "bot_c9d8350e112bd73cc205",
+        "type": "image",
+        "text": "Name: Syeef\nVerified: Yes (Official)\nMobile: +888+888 000 000\nUsername: @monk\nUser ID: 01010011",
+        "imageURL": "https://i.ibb.co/k63RbKwZ/chatboat-bot-1798007245150.jpg",
+        "imageURLs": [
+          "https://i.ibb.co/k63RbKwZ/chatboat-bot-1798007245150.jpg"
+        ],
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "bot_c9d8350e112bd73cc205",
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1798022072595,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      },
+      {
+        "messageId": "msg_ced77890b1814e35fff4",
+        "chatId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "type": "text",
+        "text": "**Name:** Syeef\n**Verified:** Yes (Official)\n**Mobile:** `+888 000 000`\n**Username:** @monk\n**User ID:** `01010011`",
+        "imageURL": "",
+        "imageURLs": [],
+        "replyTo": null,
+        "forwardedFrom": null,
+        "reactions": {},
+        "readBy": [
+          "usr_957cf9d0b97d2fe42048"
+        ],
+        "createdAt": 1798024356638,
+        "editedAt": null,
+        "deletedAt": null,
+        "deletedFor": []
+      }
     ]
   },
   "groups": {
@@ -6883,6 +6931,56 @@
         "read": false,
         "createdAt": 1797946557620
       }
+    ],
+    "bot_c9d8350e112bd73cc205": [
+      {
+        "notificationId": "notif_8998404deb33cd1d6171",
+        "recipientId": "bot_c9d8350e112bd73cc205",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "**Name:** Syeef\n**Verified:** Yes (Official)\n**Mobile:** `+888 000 000`\n**Username:** @monk\n**User ID:** `01010011`",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1798024356639
+      },
+      {
+        "notificationId": "notif_2a555e40b89f420065f9",
+        "recipientId": "bot_c9d8350e112bd73cc205",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "/start",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1798024108306
+      },
+      {
+        "notificationId": "notif_641571a75913cd0c296f",
+        "recipientId": "bot_c9d8350e112bd73cc205",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "Oh really",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1798022088482
+      },
+      {
+        "notificationId": "notif_b4f57d2f5ddad65fef5c",
+        "recipientId": "bot_c9d8350e112bd73cc205",
+        "type": "private_message",
+        "title": "Syeef",
+        "body": "/start",
+        "senderId": "usr_957cf9d0b97d2fe42048",
+        "referenceId": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+        "referenceType": "chat",
+        "read": false,
+        "createdAt": 1798022066761
+      }
     ]
   },
   "userBlocks": {
@@ -8300,6 +8398,17 @@
       "sizeBytes": 99537,
       "mimeType": "image/jpeg",
       "createdAt": 1797949582736
+    },
+    "img_ef62b82390aac7991900": {
+      "imageId": "img_ef62b82390aac7991900",
+      "ownerId": "bot_c9d8350e112bd73cc205",
+      "context": "chat",
+      "url": "https://i.ibb.co/k63RbKwZ/chatboat-bot-1798007245150.jpg",
+      "thumbUrl": "https://i.ibb.co/YTDzn21g/chatboat-bot-1798007245150.jpg",
+      "deleteUrl": "https://ibb.co/YTDzn21g/8ee6f73e5dd08bf94b3ffa97013d6b6a",
+      "sizeBytes": 36500,
+      "mimeType": "image/jpeg",
+      "createdAt": 1798022072595
     }
   },
   "stories": {},
@@ -8385,15 +8494,65 @@
       "tokenHash": "a387dd7ae96579c673f6db647d5b9b6cccb60ed67af55f87e01c28c33d915f61",
       "about": "",
       "description": "",
-      "commands": [],
+      "commands": [
+        {
+          "command": "start",
+          "description": "Show my profile info"
+        }
+      ],
       "allowGroups": true,
       "privacyMode": true,
       "webhookUrl": "",
       "webhookSecret": "",
-      "lastUpdateId": 0,
-      "updates": [],
+      "lastUpdateId": 4,
+      "updates": [
+        {
+          "update_id": 3,
+          "message": {
+            "message_id": "msg_9c719b175f5ee1ac0446",
+            "date": 1798024108,
+            "text": "/start",
+            "from": {
+              "id": "01010011",
+              "is_bot": false,
+              "first_name": "Syeef",
+              "username": "monk",
+              "is_verified": false,
+              "is_official": true,
+              "photo_url": "https://i.ibb.co/svCFcj0g/chatboat-avatar-1795346216805.jpg",
+              "phone_number": "+888+888 000 000"
+            },
+            "chat": {
+              "id": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+              "type": "private"
+            }
+          }
+        },
+        {
+          "update_id": 4,
+          "message": {
+            "message_id": "msg_ced77890b1814e35fff4",
+            "date": 1798024356,
+            "text": "**Name:** Syeef\n**Verified:** Yes (Official)\n**Mobile:** `+888 000 000`\n**Username:** @monk\n**User ID:** `01010011`",
+            "from": {
+              "id": "01010011",
+              "is_bot": false,
+              "first_name": "Syeef",
+              "username": "monk",
+              "is_verified": false,
+              "is_official": true,
+              "photo_url": "https://i.ibb.co/svCFcj0g/chatboat-avatar-1795346216805.jpg",
+              "phone_number": "+888+888 000 000"
+            },
+            "chat": {
+              "id": "chat_bot_c9d8350e112bd73cc205_usr_957cf9d0b97d2fe42048",
+              "type": "private"
+            }
+          }
+        }
+      ],
       "createdAt": 1797958884489,
-      "updatedAt": 1797958884489
+      "updatedAt": 1798024357880
     }
   },
   "botTokenIndex": {

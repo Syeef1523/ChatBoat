@@ -271,18 +271,6 @@ export interface ReportItem {
   createdAt: number;
 }
 
-export interface AdminLog {
-  logId: string;
-  actorId: string;
-  actorUsername: string;
-  action: string;
-  targetType: 'user' | 'group' | 'channel' | 'system';
-  targetId: string;
-  targetLabel: string;
-  details: string;
-  createdAt: number;
-}
-
 export interface SessionInfo {
   sessionId: string;
   uid: string;
@@ -357,35 +345,6 @@ export interface UnknownNumberOtpRecord {
   createdAt: number;
   expiresAt: number;
   used: boolean;
-}
-
-export interface AdminStats {
-  totalUsers: number;
-  activeUsers: number;
-  totalGroups: number;
-  totalChannels: number;
-  totalMessages: number;
-  bannedUsers: number;
-  bannedGroupsAndChannels: number;
-  openReports: number;
-  apkDownloadUrl?: string;
-  appUpdateVersion?: string;
-  appUpdateSize?: string;
-  virtualNumbersCount?: number;
-  activeOtpsCount?: number;
-  totalBots?: number;
-}
-
-export interface AdminBotItem extends UserPrivate {
-  botId: string;
-  ownerUid: string;
-  ownerUsername: string;
-  ownerDisplayName: string;
-  isSystemBot: boolean;
-  commandsCount: number;
-  webhookActive: boolean;
-  webhookUrl: string;
-  pendingUpdatesCount: number;
 }
 
 export interface BotCommand {

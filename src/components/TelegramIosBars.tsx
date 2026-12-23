@@ -1451,7 +1451,7 @@ export function IosMessageComposer({
             <div
               role="menu"
               aria-label="Text formatting options"
-              className="absolute bottom-full right-0 mb-2 min-w-[180px] py-1.5 rounded-[16px] bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_32px_rgba(15,23,42,0.2)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.55)] z-40"
+              className="absolute bottom-full right-0 mb-2 min-w-[180px] max-h-[132px] overflow-y-auto overscroll-contain py-1.5 pr-1 rounded-[16px] bg-white dark:bg-slate-800 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_32px_rgba(15,23,42,0.2)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.55)] z-40"
             >
               {formatMenuItems.map((item) => (
                 <button
@@ -1460,7 +1460,7 @@ export function IosMessageComposer({
                   role="menuitem"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={item.onClick}
-                  className={`w-full text-left px-4 py-2 text-[14px] transition-colors flex items-center justify-between gap-3 ${
+                  className={`w-full h-[40px] shrink-0 text-left px-4 text-[14px] transition-colors flex items-center justify-between gap-3 ${
                     item.active
                       ? 'text-[#007AFF] dark:text-[#0A84FF] bg-[#007AFF]/[0.07] dark:bg-[#0A84FF]/[0.12]'
                       : 'text-slate-800 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:bg-black/[0.08] dark:active:bg-white/[0.12]'

@@ -108,6 +108,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let closedIntentionally = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingInterval: ReturnType<typeof setInterval> | null = null;
+    let wsRetryCount = 0;
 
     const connect = () => {
       if (closedIntentionally) return;
@@ -115,6 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        wsRetryCount = 0;
         setWsConnected(true);
       };
 
@@ -251,7 +253,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           pendingWsRef.current.delete(reqId);
         }
         if (!closedIntentionally) {
-          reconnectTimer = setTimeout(connect, 2500);
+          const delay = Math.min(60_000, 2500 * 2 ** wsRetryCount);
+          wsRetryCount += 1;
+          reconnectTimer = setTimeout(connect, delay);
         }
       };
     };

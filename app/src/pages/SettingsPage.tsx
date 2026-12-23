@@ -23,7 +23,6 @@ import {
   Phone,
   Plus,
   Settings as SettingsIcon,
-  ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
@@ -432,17 +431,6 @@ export function SettingsPage() {
                 <span>{item.label}</span>
               </button>
             ))}
-
-            {/* Owner-only Admin Panel entry */}
-            {user.isOwner && (
-              <Link
-                to="/admin"
-                className="w-full px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 transition-colors"
-              >
-                <ShieldAlert className="w-4 h-4" />
-                <span>Admin Panel (Owner)</span>
-              </Link>
-            )}
 
             <button
               onClick={() => logout().then(() => navigate('/login'))}

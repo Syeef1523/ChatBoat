@@ -465,22 +465,6 @@ export function AppShell() {
             >
               <Radio className="w-5 h-5" />
             </NavLink>
-
-            {user.isOwner && (
-              <NavLink
-                to="/admin"
-                title="Owner Admin Panel"
-                className={({ isActive }) =>
-                  `w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
-                    isActive || location.pathname.startsWith('/admin')
-                      ? 'bg-amber-500 text-white shadow-sm shadow-amber-500/20'
-                      : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                  }`
-                }
-              >
-                <ShieldAlert className="w-5 h-5" />
-              </NavLink>
-            )}
           </div>
 
           <div className="flex flex-col items-center gap-3">

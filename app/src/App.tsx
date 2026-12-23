@@ -21,14 +21,6 @@ import { CreateChannelPage } from './pages/CreateChannelPage';
 import { ChannelPage } from './pages/ChannelPage';
 import { ChannelInfoPage } from './pages/ChannelInfoPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
-import { AdminUsersPage } from './pages/AdminUsersPage';
-import { AdminBotsPage } from './pages/AdminBotsPage';
-import { AdminNumbersPage } from './pages/AdminNumbersPage';
-import { AdminGroupsPage } from './pages/AdminGroupsPage';
-import { AdminChannelsPage } from './pages/AdminChannelsPage';
-import { AdminReportsPage } from './pages/AdminReportsPage';
-import { AdminAuditLogPage } from './pages/AdminAuditLogPage';
 import { BotDocsPage } from './pages/BotDocsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
@@ -150,17 +142,6 @@ export default function App() {
                 <Route path="/channels/:channelId" element={<ChannelPage />} />
                 <Route path="/notifications" element={<Navigate to="/app" replace />} />
                 <Route path="/settings" element={<SettingsPage />} />
-
-                {/* Owner Admin Console */}
-                <Route path="/admin" element={<AdminDashboardPage />} />
-                <Route path="/admin/users" element={<AdminUsersPage />} />
-                <Route path="/admin/bots" element={<AdminBotsPage />} />
-                <Route path="/admin/numbers" element={<AdminNumbersPage />} />
-                <Route path="/admin/groups" element={<AdminGroupsPage />} />
-                <Route path="/admin/channels" element={<AdminChannelsPage />} />
-                <Route path="/admin/reports" element={<AdminReportsPage />} />
-                <Route path="/admin/reports/:targetId" element={<AdminReportsPage />} />
-                <Route path="/admin/audit-log" element={<AdminAuditLogPage />} />
               </Route>
 
               {/* 404 */}

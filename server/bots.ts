@@ -45,8 +45,8 @@ export interface BotEmitCallbacks {
   emitToUsers: (uids: string[], event: string, payload: unknown) => void;
 }
 
-const BOT_TOKEN_FORMAT_RE = /^(\d{8,14}):([A-Za-z0-9]{20,64})$/;
-const BOT_ROUTE_RE = /^\/bot(\d{8,14}:[A-Za-z0-9]{20,64})\/([A-Za-z0-9_]+)\/?$/;
+const BOT_TOKEN_FORMAT_RE = /^(\d{6,16}):([A-Za-z0-9_-]{10,64})$/;
+const BOT_ROUTE_RE = /^\/bot(\d{6,16}:[A-Za-z0-9_-]{10,64})\/([A-Za-z0-9_]+)\/?$/;
 const BOT_USERNAME_RE = /^[A-Za-z0-9_]{6,24}$/;
 const RESERVED_BOT_USERNAMES = new Set(['__proto__', 'constructor', 'prototype', 'botmother', 'cbnoti']);
 const MAX_BOT_PHOTO_BYTES = 5 * 1024 * 1024;

@@ -48,7 +48,7 @@ export function createExpressApp(): express.Express {
     if (req.path !== '/health') {
       await ensureRtdbReady();
       if (!req.path.startsWith('/uploads/')) {
-        const isBotApiCall = /^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path);
+        const isBotApiCall = /^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/.test(req.path);
         await syncLatestFromRtdbIfStale(isBotApiCall ? 0 : undefined);
       }
     }
@@ -59,7 +59,7 @@ export function createExpressApp(): express.Express {
 
   // Mount Telegram-style Bot API: /bot<TOKEN>/<METHOD>
   app.use(async (req, res, next) => {
-    if (/^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
+    if (/^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
       await ensureRtdbReady();
       await syncLatestFromRtdbIfStale(0);
       botApiMiddleware(req, res, next);

@@ -14,7 +14,7 @@ export function createExpressApp(): express.Express {
 
   // Normalize Netlify Function invocation paths so /api/* and /bot* resolve cleanly
   app.use((req, _res, next) => {
-    if (req.url === '/.netlify/functions/api') {
+    if (req.url === '/.netlify/functions/api' || req.url === '/.netlify/functions/api/') {
       req.url = '/api';
     } else if (req.url.startsWith('/.netlify/functions/api/')) {
       const remainder = req.url.slice('/.netlify/functions/api/'.length);
@@ -22,6 +22,12 @@ export function createExpressApp(): express.Express {
     } else if (req.url.startsWith('/.netlify/functions/api?')) {
       req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
     }
+
+    // Allow /bot/<TOKEN>/<METHOD> as an alias for /bot<TOKEN>/<METHOD>
+    if (/^\/bot\/\d{6,16}:/.test(req.url)) {
+      req.url = req.url.replace(/^\/bot\//, '/bot');
+    }
+
     next();
   });
 
@@ -68,9 +74,26 @@ export function createExpressApp(): express.Express {
     next();
   });
 
+  // Browser visit to /bot or /bot/ redirects to bot documentation
+  app.get(['/bot', '/bot/'], (_req, res) => {
+    res.redirect(302, '/docs/bots');
+  });
+
   // If a browser visits /bot/:username, redirect gracefully to /b/:username
   app.get('/bot/:username', (req, res) => {
     res.redirect(301, `/b/${encodeURIComponent(req.params.username)}`);
+  });
+
+  // Root API info endpoint for browser visits to /api
+  app.get(['/api', '/api/'], (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'ChatBoat API',
+      health: '/api/health',
+      botApi: '/bot<TOKEN>/<METHOD>',
+      docs: '/docs/bots',
+      status: 'online',
+    });
   });
 
   app.use(attachAuth);

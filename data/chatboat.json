@@ -1,7 +1,7 @@
 {
   "meta": {
-    "updatedAt": 1797960896963,
-    "revision": 4244
+    "updatedAt": 1797997261441,
+    "revision": 4337
   },
   "users": {
     "usr_957cf9d0b97d2fe42048": {
@@ -27,7 +27,7 @@
       "isBot": false,
       "isNonRepliable": false,
       "isOnline": false,
-      "lastSeen": 1797960838233,
+      "lastSeen": 1797997254235,
       "themePreference": "system",
       "language": "en",
       "notificationPrefs": {
@@ -116,8 +116,8 @@
       "isOwner": false,
       "isBot": false,
       "isNonRepliable": false,
-      "isOnline": false,
-      "lastSeen": 1797956687069,
+      "isOnline": true,
+      "lastSeen": 1797997259138,
       "themePreference": "system",
       "language": "en",
       "notificationPrefs": {
@@ -466,7 +466,7 @@
       "userAgent": "Mozilla/5.0 (Linux; Android 9; MRD-LX2 Build/HUAWEIMRD-LX2; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/138.0.7204.179 Mob",
       "ip": "127.0.0.1",
       "createdAt": 1796655088116,
-      "lastActiveAt": 1797924088440,
+      "lastActiveAt": 1797997254235,
       "isOnline": false
     },
     "sess_e0b6cc17c79835493a1f": {
@@ -511,8 +511,8 @@
       "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
       "ip": "169.254.169.126",
       "createdAt": 1797924029891,
-      "lastActiveAt": 1797956382943,
-      "isOnline": false
+      "lastActiveAt": 1797997259138,
+      "isOnline": true
     },
     "sess_3e684f0ff873154d6c88": {
       "sessionId": "sess_3e684f0ff873154d6c88",
@@ -520,8 +520,8 @@
       "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
       "ip": "169.254.169.126",
       "createdAt": 1797943867208,
-      "lastActiveAt": 1797955813370,
-      "isOnline": true
+      "lastActiveAt": 1797997108575,
+      "isOnline": false
     },
     "sess_32eda78186c3d47e551f": {
       "sessionId": "sess_32eda78186c3d47e551f",
@@ -531,6 +531,15 @@
       "createdAt": 1797958721595,
       "lastActiveAt": 1797959448009,
       "isOnline": true
+    },
+    "sess_74cb90ca530ff196e59d": {
+      "sessionId": "sess_74cb90ca530ff196e59d",
+      "uid": "usr_957cf9d0b97d2fe42048",
+      "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36",
+      "ip": "127.0.0.1",
+      "createdAt": 1797996852304,
+      "lastActiveAt": 1797997050676,
+      "isOnline": false
     }
   },
   "verificationTokens": {

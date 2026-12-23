@@ -10,8 +10,26 @@
   node_bundler = "esbuild"
 
 [[redirects]]
+  from = "/api"
+  to = "/.netlify/functions/api"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/bot"
+  to = "/.netlify/functions/api/bot"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/bot/*"
+  to = "/.netlify/functions/api/bot/:splat"
   status = 200
   force = true
 

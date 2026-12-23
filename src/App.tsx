@@ -97,8 +97,6 @@ export default function App() {
               <Route path="/" element={<LandingPage />} />
               <Route path="/docs" element={<BotDocsPage />} />
               <Route path="/docs/bots" element={<BotDocsPage />} />
-              <Route path="/bot" element={<Navigate to="/docs/bots" replace />} />
-              <Route path="/api" element={<Navigate to="/" replace />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route

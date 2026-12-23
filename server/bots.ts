@@ -18,7 +18,6 @@ import {
   hashBotToken,
   IS_SERVERLESS,
   persistDb,
-  syncLatestFromRtdbIfStale,
   toDeletedPublicUser,
   toPublicUser,
   UPLOADS_DIR,
@@ -45,8 +44,8 @@ export interface BotEmitCallbacks {
   emitToUsers: (uids: string[], event: string, payload: unknown) => void;
 }
 
-const BOT_TOKEN_FORMAT_RE = /^(\d{6,16}):([A-Za-z0-9_-]{10,64})$/;
-const BOT_ROUTE_RE = /^\/bot(\d{6,16}:[A-Za-z0-9_-]{10,64})\/([A-Za-z0-9_]+)\/?$/;
+const BOT_TOKEN_FORMAT_RE = /^(\d{8,14}):([A-Za-z0-9]{20,64})$/;
+const BOT_ROUTE_RE = /^\/bot(\d{8,14}:[A-Za-z0-9]{20,64})\/([A-Za-z0-9_]+)\/?$/;
 const BOT_USERNAME_RE = /^[A-Za-z0-9_]{6,24}$/;
 const RESERVED_BOT_USERNAMES = new Set(['__proto__', 'constructor', 'prototype', 'botmother', 'cbnoti']);
 const MAX_BOT_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -1929,32 +1928,21 @@ export function createBotApiMiddleware(callbacks: BotEmitCallbacks): express.Req
           case 'getUpdates': {
             const offset = Number(params.offset || 0);
             const limit = Math.min(Math.max(Number(params.limit || 50), 1), 100);
-            const maxTimeoutSec = IS_SERVERLESS ? 5 : 25;
-            const timeoutSec = Math.min(Math.max(Number(params.timeout || 0), 0), maxTimeoutSec);
+            const timeoutSec = Math.min(Math.max(Number(params.timeout || 0), 0), 25);
 
             const collect = () => {
-              const freshMeta = db.bots?.[botMeta.botUid] || botMeta;
-              const list = Array.isArray(freshMeta.updates) ? freshMeta.updates : [];
+              const list = Array.isArray(botMeta.updates) ? botMeta.updates : [];
               if (offset > 0) {
-                freshMeta.updates = list.filter((u) => u.update_id >= offset);
-                return freshMeta.updates.slice(0, limit);
+                botMeta.updates = list.filter((u) => u.update_id >= offset);
+                return botMeta.updates.slice(0, limit);
               }
               return list.slice(0, limit);
             };
 
             let result = collect();
             if (result.length === 0 && timeoutSec > 0) {
-              if (IS_SERVERLESS) {
-                const deadline = Date.now() + timeoutSec * 1000;
-                while (result.length === 0 && Date.now() < deadline) {
-                  await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(100, deadline - Date.now()))));
-                  await syncLatestFromRtdbIfStale(0);
-                  result = collect();
-                }
-              } else {
-                await waitForBotUpdate(botMeta.botUid, timeoutSec * 1000);
-                result = collect();
-              }
+              await waitForBotUpdate(botMeta.botUid, timeoutSec * 1000);
+              result = collect();
             }
             if (offset > 0) {
               await persistDb();
@@ -2106,6 +2094,7 @@ export function getPublicBotApiSpec(origin: string) {
     version: '1.0.0',
     botMother: '@botmother',
     baseUrl: `${origin}/bot<TOKEN>/<METHOD>`,
+    apiBaseUrl: `${origin}/api/bot<TOKEN>/<METHOD>`,
     tokenFormat: '[bot_id]:[26_letters_using_A-Z,a-z,0-9]',
     deepLinkFormat: `${origin}/b/<bot_username>?start=<payload>`,
     methods: [

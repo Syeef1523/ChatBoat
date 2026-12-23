@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production node backend.js",
-    "build": "vite build",
+    "build": "vite build && npm run build:backend",
     "build:backend": "esbuild server/prodEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=backend.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js backend.js",

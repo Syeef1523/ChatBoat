@@ -104,8 +104,6 @@ export default function App() {
             <Routes>
               {/* Public & Auth Pages — opens directly on Registration */}
               <Route path="/" element={<HomeRegisterRoute />} />
-              <Route path="/bot" element={<Navigate to="/docs/bots" replace />} />
-              <Route path="/api" element={<Navigate to="/" replace />} />
               <Route path="/register" element={<HomeRegisterRoute />} />
               <Route path="/login" element={<LoginPage />} />
               <Route

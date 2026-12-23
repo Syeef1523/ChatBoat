@@ -12,22 +12,15 @@ export function createExpressApp(): express.Express {
 
   app.set('trust proxy', 1);
 
-  // Normalize Netlify Function invocation paths so /api/* and /bot* resolve cleanly
+  // Normalize Netlify Function invocation paths so both /api/* and /.netlify/functions/api/* resolve identically
   app.use((req, _res, next) => {
-    if (req.url === '/.netlify/functions/api' || req.url === '/.netlify/functions/api/') {
+    if (req.url === '/.netlify/functions/api') {
       req.url = '/api';
     } else if (req.url.startsWith('/.netlify/functions/api/')) {
-      const remainder = req.url.slice('/.netlify/functions/api/'.length);
-      req.url = remainder.startsWith('bot') ? `/${remainder}` : `/api/${remainder}`;
+      req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
     } else if (req.url.startsWith('/.netlify/functions/api?')) {
       req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
     }
-
-    // Allow /bot/<TOKEN>/<METHOD> as an alias for /bot<TOKEN>/<METHOD>
-    if (/^\/bot\/\d{6,16}:/.test(req.url)) {
-      req.url = req.url.replace(/^\/bot\//, '/bot');
-    }
-
     next();
   });
 
@@ -54,8 +47,7 @@ export function createExpressApp(): express.Express {
     if (req.path !== '/health') {
       await ensureRtdbReady();
       if (!req.path.startsWith('/uploads/')) {
-        const isBotApiCall = /^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/.test(req.path);
-        await syncLatestFromRtdbIfStale(isBotApiCall ? 0 : undefined);
+        await syncLatestFromRtdbIfStale();
       }
     }
     next();
@@ -63,38 +55,19 @@ export function createExpressApp(): express.Express {
 
   const botApiMiddleware = createBotApiMiddleware({ emitToUser, emitToUsers });
 
-  // Mount Telegram-style Bot API: /bot<TOKEN>/<METHOD>
+  // Mount root-level Telegram-style Bot API: /bot<TOKEN>/<METHOD>
   app.use(async (req, res, next) => {
-    if (/^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
+    if (/^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
       await ensureRtdbReady();
-      await syncLatestFromRtdbIfStale(0);
+      await syncLatestFromRtdbIfStale();
       botApiMiddleware(req, res, next);
       return;
     }
     next();
   });
 
-  // Browser visit to /bot or /bot/ redirects to bot documentation
-  app.get(['/bot', '/bot/'], (_req, res) => {
-    res.redirect(302, '/docs/bots');
-  });
-
-  // If a browser visits /bot/:username, redirect gracefully to /b/:username
-  app.get('/bot/:username', (req, res) => {
-    res.redirect(301, `/b/${encodeURIComponent(req.params.username)}`);
-  });
-
-  // Root API info endpoint for browser visits to /api
-  app.get(['/api', '/api/'], (_req, res) => {
-    res.json({
-      ok: true,
-      service: 'ChatBoat API',
-      health: '/api/health',
-      botApi: '/bot<TOKEN>/<METHOD>',
-      docs: '/docs/bots',
-      status: 'online',
-    });
-  });
+  // Also mount inside /api: /api/bot<TOKEN>/<METHOD>
+  app.use('/api', botApiMiddleware);
 
   app.use(attachAuth);
   app.use('/api', createApiRouter());

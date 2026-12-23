@@ -68,7 +68,7 @@ const API_METHODS = [
   { method: 'getMe', desc: 'Returns bot profile info, id, username, about, and description.' },
   { method: 'getChat', desc: 'Inspects a private chat, group, or channel by chat_id / @username / numeric ID.' },
   { method: 'sendMessage', desc: 'Sends a text message with optional reply_to_message_id and reply_markup.' },
-  { method: 'sendPhoto', desc: 'Sends a photo (multipart upload, base64 data URL, or public image URL) hosted via ImgBB API.' },
+  { method: 'sendPhoto', desc: 'Sends a photo via server side client.' },
   { method: 'editMessageText', desc: 'Edits text and/or inline_keyboard of an existing bot message.' },
   { method: 'editMessageReplyMarkup', desc: 'Updates only the inline keyboard buttons of a bot message.' },
   { method: 'deleteMessage', desc: 'Deletes a message previously sent by the bot.' },

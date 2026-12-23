@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import crypto from 'node:crypto';
-import { db, persistDb, PRESENCE_ONLINE_TTL_MS } from './store.ts';
+import { db, ensureRtdbReady, persistDb, PRESENCE_ONLINE_TTL_MS, syncLatestFromRtdbIfStale } from './store.ts';
 import { sendGroupMessageCore, sendPrivateMessageCore } from './messaging.ts';
 
 interface ClientSocket {
@@ -120,7 +120,19 @@ export function setupWebSocketServer(server: HttpServer): void {
     session.lastActiveAt = now;
     user.isOnline = true;
     user.lastSeen = now;
-    void persistDb();
+    void (async () => {
+      await ensureRtdbReady();
+      await syncLatestFromRtdbIfStale(0);
+      const freshSession = db.sessions[sessionId];
+      const freshUser = db.users[user.uid];
+      if (!freshSession || !freshUser) return;
+      const ts = Date.now();
+      freshSession.isOnline = true;
+      freshSession.lastActiveAt = ts;
+      freshUser.isOnline = true;
+      freshUser.lastSeen = ts;
+      await persistDb();
+    })();
 
     // Notify conversation partners that user is online
     broadcastPresence(user.uid, true, user.lastSeen);
@@ -162,6 +174,8 @@ export function setupWebSocketServer(server: HttpServer): void {
           }
         } else if (msg.event === 'chat:send' && msg.payload) {
           const requestId = String(msg.payload.requestId || '');
+          await ensureRtdbReady();
+          await syncLatestFromRtdbIfStale(0);
           const currentUser = db.users[user.uid];
           const result =
             currentUser && !currentUser.isBanned
@@ -188,6 +202,8 @@ export function setupWebSocketServer(server: HttpServer): void {
           }
         } else if (msg.event === 'group:send' && msg.payload) {
           const requestId = String(msg.payload.requestId || '');
+          await ensureRtdbReady();
+          await syncLatestFromRtdbIfStale(0);
           const currentUser = db.users[user.uid];
           const result =
             currentUser && !currentUser.isBanned
@@ -240,7 +256,32 @@ export function setupWebSocketServer(server: HttpServer): void {
               currentUser.lastSeen = now;
             }
             if (wasOnline !== nextOnline) {
-              void persistDb();
+              void (async () => {
+                await ensureRtdbReady();
+                await syncLatestFromRtdbIfStale(0);
+                const freshUser = db.users[user.uid];
+                if (!freshUser) return;
+                const ts = Date.now();
+                if (db.sessions[sessionId]) {
+                  db.sessions[sessionId].isOnline = online;
+                  if (online) db.sessions[sessionId].lastActiveAt = ts;
+                }
+                const otherActive = Object.values(db.sessions).some(
+                  (s) =>
+                    s.sessionId !== sessionId &&
+                    s.uid === user.uid &&
+                    s.isOnline === true &&
+                    ts - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+                );
+                if (online) {
+                  freshUser.isOnline = true;
+                  freshUser.lastSeen = ts;
+                } else if (!otherActive) {
+                  freshUser.isOnline = false;
+                  freshUser.lastSeen = ts;
+                }
+                await persistDb();
+              })();
               broadcastPresence(user.uid, nextOnline, currentUser.lastSeen);
             }
           }
@@ -284,7 +325,28 @@ export function setupWebSocketServer(server: HttpServer): void {
             if (!hasActiveOtherSession) {
               currentUser.isOnline = false;
               currentUser.lastSeen = now;
-              void persistDb();
+              void (async () => {
+                await ensureRtdbReady();
+                await syncLatestFromRtdbIfStale(0);
+                const freshUser = db.users[user.uid];
+                if (!freshUser) return;
+                const ts = Date.now();
+                if (db.sessions[sessionId]) {
+                  db.sessions[sessionId].isOnline = false;
+                }
+                const otherActive = Object.values(db.sessions).some(
+                  (s) =>
+                    s.sessionId !== sessionId &&
+                    s.uid === user.uid &&
+                    s.isOnline === true &&
+                    ts - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+                );
+                if (!otherActive) {
+                  freshUser.isOnline = false;
+                  freshUser.lastSeen = ts;
+                  await persistDb();
+                }
+              })();
               broadcastPresence(user.uid, false, currentUser.lastSeen);
             }
           }

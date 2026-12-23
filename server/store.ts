@@ -1,12 +1,8 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   fetchRtdbState,
   fetchRtdbStateTimestamp,
   pushRtdbState,
-  pushRtdbUpload,
 } from './rtdb.ts';
 import {
   OWNER_PHONE_FORMATTED,
@@ -177,12 +173,6 @@ export interface DatabaseState {
 
 export const IS_SERVERLESS = Boolean(typeof window !== 'undefined');
 
-export const DATA_DIR = IS_SERVERLESS
-  ? path.join(os.tmpdir(), 'chatboat-data')
-  : path.resolve(process.cwd(), 'data');
-const DATA_FILE = path.join(DATA_DIR, 'chatboat.json');
-export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
-
 const EMPTY_STATE: DatabaseState = {
   meta: { updatedAt: 0, revision: 0 },
   users: {},
@@ -221,66 +211,51 @@ const EMPTY_STATE: DatabaseState = {
   ownerAllowedUsernames: [],
 };
 
-function loadInitialState(): DatabaseState {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-      const state: DatabaseState = {
-        ...EMPTY_STATE,
-        ...parsed,
-      };
-      for (const [chatId, list] of Object.entries(state.messages || {})) {
-        if (!Array.isArray(list)) continue;
-        state.messages[chatId] = list.filter(
-          (m) => !m.deletedAt && m.text !== 'This message was deleted.'
-        );
-        const chat = state.chats?.[chatId];
-        if (chat && chat.lastMessage === 'This message was deleted.') {
-          const latest = state.messages[chatId][state.messages[chatId].length - 1];
-          chat.lastMessage = latest
-            ? latest.type === 'image'
-              ? latest.text
-                ? `Photo: ${latest.text}`
-                : 'Photo'
-              : latest.text.slice(0, 120)
-            : '';
-          chat.lastMessageType = latest ? latest.type : 'none';
-          chat.lastMessageSenderId = latest ? latest.senderId : null;
-          chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
-        }
-      }
-      for (const [groupId, list] of Object.entries(state.groupMessages || {})) {
-        if (!Array.isArray(list)) continue;
-        state.groupMessages[groupId] = list.filter(
-          (m) => !m.deletedAt && m.text !== 'This message was deleted.'
-        );
-        const group = state.groups?.[groupId];
-        if (group && group.lastMessage.endsWith('This message was deleted.')) {
-          const latest = state.groupMessages[groupId][state.groupMessages[groupId].length - 1];
-          if (!latest) {
-            group.lastMessage = 'No messages yet';
-            group.lastMessageAt = group.createdAt;
-          } else {
-            const senderName = state.users?.[latest.senderId]?.displayName || 'Member';
-            group.lastMessage =
-              latest.type === 'system'
-                ? latest.text.slice(0, 100)
-                : `${senderName}: ${latest.type === 'image' ? 'Photo' : latest.text.slice(0, 80)}`;
-            group.lastMessageAt = latest.createdAt;
-          }
-        }
-      }
-      return state;
+function sanitizeLoadedMessages(state: DatabaseState): void {
+  for (const [chatId, list] of Object.entries(state.messages || {})) {
+    if (!Array.isArray(list)) continue;
+    state.messages[chatId] = list.filter(
+      (m) => !m.deletedAt && m.text !== 'This message was deleted.'
+    );
+    const chat = state.chats?.[chatId];
+    if (chat && chat.lastMessage === 'This message was deleted.') {
+      const latest = state.messages[chatId][state.messages[chatId].length - 1];
+      chat.lastMessage = latest
+        ? latest.type === 'image'
+          ? latest.text
+            ? `Photo: ${latest.text}`
+            : 'Photo'
+          : latest.text.slice(0, 120)
+        : '';
+      chat.lastMessageType = latest ? latest.type : 'none';
+      chat.lastMessageSenderId = latest ? latest.senderId : null;
+      chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
     }
-  } catch (err) {
-    console.error('Failed to load ChatBoat database, initializing fresh store:', err);
   }
-  return structuredClone(EMPTY_STATE);
+  for (const [groupId, list] of Object.entries(state.groupMessages || {})) {
+    if (!Array.isArray(list)) continue;
+    state.groupMessages[groupId] = list.filter(
+      (m) => !m.deletedAt && m.text !== 'This message was deleted.'
+    );
+    const group = state.groups?.[groupId];
+    if (group && group.lastMessage.endsWith('This message was deleted.')) {
+      const latest = state.groupMessages[groupId][state.groupMessages[groupId].length - 1];
+      if (!latest) {
+        group.lastMessage = 'No messages yet';
+        group.lastMessageAt = group.createdAt;
+      } else {
+        const senderName = state.users?.[latest.senderId]?.displayName || 'Member';
+        group.lastMessage =
+          latest.type === 'system'
+            ? latest.text.slice(0, 100)
+            : `${senderName}: ${latest.type === 'image' ? 'Photo' : latest.text.slice(0, 80)}`;
+        group.lastMessageAt = latest.createdAt;
+      }
+    }
+  }
 }
 
-export const db: DatabaseState = loadInitialState();
+export const db: DatabaseState = structuredClone(EMPTY_STATE);
 
 export const CB_NOTIFICATIONS_BOT_UID = 'bot_cb_notifications';
 export const CB_NOTIFICATIONS_BOT_USERNAME = 'cbnoti';
@@ -574,6 +549,8 @@ let rtdbHydrated = false;
 let rtdbDeniedWarned = false;
 let hasLocalWrites = false;
 let lastRtdbCheckAt = 0;
+let writeEpoch = 0;
+let lastRemoteRevision = 0;
 
 function getMaxDbTimestamp(state: Partial<DatabaseState>): number {
   let maxTs = state.meta?.updatedAt || 0;
@@ -595,6 +572,7 @@ function getMaxDbTimestamp(state: Partial<DatabaseState>): number {
 function applyRemoteStateInPlace(remoteDb: Partial<DatabaseState>): void {
   const merged = structuredClone(EMPTY_STATE);
   Object.assign(merged, remoteDb);
+  sanitizeLoadedMessages(merged);
   for (const key of Object.keys(db) as (keyof DatabaseState)[]) {
     delete db[key];
   }
@@ -602,39 +580,6 @@ function applyRemoteStateInPlace(remoteDb: Partial<DatabaseState>): void {
   ensureSystemBots();
   ensureUserIdentityMigrations();
   ensureOfficialNewsChannel();
-}
-
-async function writeLocalCache(serialized: string): Promise<void> {
-  try {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    const tmpFile = `${DATA_FILE}.${process.pid}.tmp`;
-    await fs.promises.writeFile(tmpFile, serialized, 'utf-8');
-    await fs.promises.rename(tmpFile, DATA_FILE);
-  } catch {
-    // Best-effort cache; cloud persistence via RTDB remains authoritative
-  }
-}
-
-async function syncPendingLocalUploadsToRtdb(): Promise<void> {
-  for (const meta of Object.values(db.imageMetadata || {})) {
-    if (!meta.url.startsWith('/api/uploads/')) continue;
-    const filename = path.basename(meta.url);
-    const filePath = path.join(UPLOADS_DIR, filename);
-    if (!fs.existsSync(filePath)) continue;
-    try {
-      const buf = await fs.promises.readFile(filePath);
-      const ext = path.extname(filename).replace('.', '').toLowerCase() || 'jpg';
-      await pushRtdbUpload(meta.imageId, {
-        ext,
-        mimeType: meta.mimeType || 'image/jpeg',
-        base64: buf.toString('base64'),
-        sizeBytes: buf.length,
-        createdAt: meta.createdAt || Date.now(),
-      });
-    } catch {
-      // ignore individual file errors
-    }
-  }
 }
 
 export async function hydrateDbFromRtdb(): Promise<void> {
@@ -655,35 +600,34 @@ export async function hydrateDbFromRtdb(): Promise<void> {
   if (res.data && res.data.payload) {
     try {
       const remoteDb = JSON.parse(res.data.payload) as Partial<DatabaseState>;
-      const remoteUpdatedAt = res.data.updatedAt || remoteDb.meta?.updatedAt || 0;
-      const localUpdatedAt = db.meta?.updatedAt || 0;
-      if (!hasLocalWrites && (remoteUpdatedAt > localUpdatedAt || (res.data.revision || 0) > (db.meta?.revision || 0))) {
+      const remoteUpdatedAt = Math.max(res.data.updatedAt || 0, remoteDb.meta?.updatedAt || 0);
+      const remoteRevision = Math.max(res.data.revision || 0, remoteDb.meta?.revision || 0);
+      remoteDb.meta = { updatedAt: remoteUpdatedAt, revision: remoteRevision };
+      if (!hasLocalWrites) {
         applyRemoteStateInPlace(remoteDb);
-        await writeLocalCache(JSON.stringify(db, null, 2));
-        rtdbHydrated = true;
-        return;
       }
+      lastRemoteRevision = Math.max(lastRemoteRevision, remoteRevision);
+      rtdbHydrated = true;
+      return;
     } catch (err) {
       console.error('Failed to parse Firebase RTDB state:', err);
     }
   }
 
-  // RTDB is empty or local state is strictly newer — seed/sync RTDB
+  // RTDB is genuinely empty — seed initial state directly to Firebase
   const now = Date.now();
   db.meta = {
     updatedAt: Math.max(now, getMaxDbTimestamp(db)),
     revision: Math.max(1, (db.meta?.revision || 0) + 1),
   };
-  const serialized = JSON.stringify(db);
   const pushStatus = await pushRtdbState({
     updatedAt: db.meta.updatedAt,
     revision: db.meta.revision,
-    payload: serialized,
+    payload: JSON.stringify(db),
   });
   if (pushStatus === 'ok') {
+    lastRemoteRevision = db.meta.revision;
     rtdbHydrated = true;
-    await writeLocalCache(JSON.stringify(db, null, 2));
-    await syncPendingLocalUploadsToRtdb();
   }
 }
 
@@ -699,72 +643,124 @@ export async function ensureRtdbReady(): Promise<void> {
   await hydratePromise;
 }
 
-export async function syncLatestFromRtdbIfStale(maxAgeMs = IS_SERVERLESS ? 1500 : 8000): Promise<void> {
-  if (writing) return;
-  const now = Date.now();
-  if (now - lastRtdbCheckAt < maxAgeMs) return;
-  lastRtdbCheckAt = now;
+let syncPromise: Promise<void> | null = null;
 
-  if (!rtdbHydrated) {
-    await ensureRtdbReady();
-    return;
-  }
+async function runSyncLatestFromRtdb(): Promise<void> {
+  if (writing) return;
+  const epochBefore = writeEpoch;
 
   const tsRes = await fetchRtdbStateTimestamp();
+  lastRtdbCheckAt = Date.now();
   if (tsRes.status !== 'ok' || tsRes.data === null) return;
+  if (writing || writeEpoch !== epochBefore) return;
   if (tsRes.data <= (db.meta?.updatedAt || 0)) return;
 
   const fullRes = await fetchRtdbState();
+  lastRtdbCheckAt = Date.now();
+  if (writing || writeEpoch !== epochBefore) return;
   if (fullRes.status === 'ok' && fullRes.data?.payload) {
     try {
       const remoteDb = JSON.parse(fullRes.data.payload) as Partial<DatabaseState>;
+      const remoteUpdatedAt = Math.max(fullRes.data.updatedAt || 0, remoteDb.meta?.updatedAt || 0);
+      const remoteRevision = Math.max(fullRes.data.revision || 0, remoteDb.meta?.revision || 0);
+      const localUpdatedAt = db.meta?.updatedAt || 0;
+      const localRevision = db.meta?.revision || 0;
+      if (
+        remoteUpdatedAt < localUpdatedAt ||
+        (remoteUpdatedAt === localUpdatedAt && remoteRevision <= localRevision)
+      ) {
+        return;
+      }
+      remoteDb.meta = { updatedAt: remoteUpdatedAt, revision: remoteRevision };
       applyRemoteStateInPlace(remoteDb);
-      await writeLocalCache(JSON.stringify(db, null, 2));
+      lastRemoteRevision = Math.max(lastRemoteRevision, remoteRevision);
     } catch {
       // ignore malformed remote payload
     }
   }
 }
 
+export async function syncLatestFromRtdbIfStale(maxAgeMs = 4000): Promise<void> {
+  if (writing) return;
+  if (!rtdbHydrated) {
+    await ensureRtdbReady();
+    return;
+  }
+  const now = Date.now();
+  if (maxAgeMs > 0 && now - lastRtdbCheckAt < maxAgeMs) return;
+
+  if (!syncPromise) {
+    syncPromise = runSyncLatestFromRtdb().finally(() => {
+      syncPromise = null;
+    });
+  }
+  await syncPromise;
+}
+
+let activePersistPromise: Promise<void> | null = null;
+
 export async function persistDb(): Promise<void> {
+  if (!rtdbHydrated) {
+    await ensureRtdbReady();
+    if (!rtdbHydrated) {
+      console.warn('Skipping Firebase RTDB write because database is not yet hydrated.');
+      return;
+    }
+  }
   hasLocalWrites = true;
+  writeEpoch += 1;
   if (writing) {
     writePending = true;
+    if (activePersistPromise) {
+      await activePersistPromise;
+    }
     return;
   }
   writing = true;
-  try {
-    db.meta = {
-      updatedAt: Date.now(),
-      revision: (db.meta?.revision || 0) + 1,
-    };
-    const pretty = JSON.stringify(db, null, 2);
-    await writeLocalCache(pretty);
-
-    const status = await pushRtdbState({
-      updatedAt: db.meta.updatedAt,
-      revision: db.meta.revision,
-      payload: JSON.stringify(db),
-    });
-    if (status === 'ok') {
-      if (!rtdbHydrated) {
-        rtdbHydrated = true;
-        rtdbDeniedWarned = false;
-        void syncPendingLocalUploadsToRtdb();
-      }
-    } else if (status === 'denied' && !rtdbDeniedWarned) {
-      rtdbDeniedWarned = true;
-      console.warn('Firebase RTDB write denied — update Realtime Database rules to enable cloud persistence.');
+  activePersistPromise = (async () => {
+    try {
+      do {
+        writePending = false;
+        writeEpoch += 1;
+        const prevMeta = db.meta ? { ...db.meta } : { updatedAt: 0, revision: 0 };
+        const nextMeta = {
+          updatedAt: Math.max(Date.now(), prevMeta.updatedAt + 1),
+          revision: Math.max(prevMeta.revision, lastRemoteRevision) + 1,
+        };
+        db.meta = nextMeta;
+        const envelope = {
+          updatedAt: nextMeta.updatedAt,
+          revision: nextMeta.revision,
+          payload: JSON.stringify(db),
+        };
+        let status = await pushRtdbState(envelope);
+        if (status === 'error') {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          status = await pushRtdbState(envelope);
+        }
+        if (status === 'ok') {
+          rtdbHydrated = true;
+          rtdbDeniedWarned = false;
+          lastRemoteRevision = Math.max(lastRemoteRevision, nextMeta.revision);
+          lastRtdbCheckAt = Date.now();
+        } else {
+          db.meta = prevMeta;
+          if (status === 'denied' && !rtdbDeniedWarned) {
+            rtdbDeniedWarned = true;
+            console.warn('Firebase RTDB write denied — update Realtime Database rules to enable cloud persistence.');
+          } else if (status === 'error') {
+            console.error('Firebase RTDB write failed after retry.');
+          }
+        }
+      } while (writePending);
+    } catch (err) {
+      console.error('Error persisting ChatBoat store directly to Firebase RTDB:', err);
+    } finally {
+      writing = false;
+      activePersistPromise = null;
     }
-  } catch (err) {
-    console.error('Error persisting ChatBoat store:', err);
-  } finally {
-    writing = false;
-    if (writePending) {
-      writePending = false;
-      await persistDb();
-    }
-  }
+  })();
+  await activePersistPromise;
 }
 
 export function generateId(prefix = ''): string {

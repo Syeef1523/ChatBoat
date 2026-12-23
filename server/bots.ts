@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
@@ -16,11 +15,10 @@ import {
   generateId,
   generateUniqueTenDigitEntityId,
   hashBotToken,
-  IS_SERVERLESS,
   persistDb,
+  syncLatestFromRtdbIfStale,
   toDeletedPublicUser,
   toPublicUser,
-  UPLOADS_DIR,
   verifyBotTokenConstantTime,
   type StoredBotMeta,
   type StoredUser,
@@ -364,21 +362,15 @@ async function uploadBufferToImgbbOrFallback(
     const ext = EXT_BY_MIME[mime] || (extFromName && ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(extFromName) ? extFromName : 'jpg');
     const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : `image/${ext === 'jpg' ? 'jpeg' : ext}`;
     const filename = `${imageId}.${ext}`;
-    try {
-      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
-      await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), buffer);
-    } catch {
-      // best effort
-    }
-    await pushRtdbUpload(imageId, {
+    const status = await pushRtdbUpload(imageId, {
       ext,
       mimeType: normalizedMime,
       base64: buffer.toString('base64'),
       sizeBytes: buffer.length,
       createdAt: Date.now(),
     });
-    if (IS_SERVERLESS && !apiKey) {
-      // Still return /api/uploads path
+    if (status !== 'ok') {
+      throw new Error('Could not persist bot photo to Firebase storage. Please retry.');
     }
     url = `/api/uploads/${filename}`;
     thumbUrl = url;
@@ -872,18 +864,20 @@ export async function handleBotMotherMessage(
   senderUser: StoredUser,
   userMessage: Message,
   callbacks: BotEmitCallbacks
-): Promise<void> {
+): Promise<Message[]> {
   const bmUser = db.users[CB_BOTMOTHER_UID];
-  if (!bmUser) return;
+  if (!bmUser) return [];
 
   const ownerUid = senderUser.uid;
   const text = String(userMessage.text || '').trim();
   const cmdWord = text.startsWith('/') ? text.split(/\s+/)[0].toLowerCase().split('@')[0] : '';
+  const botMessages: Message[] = [];
 
   const reply = (outText: string, replyMarkup?: BotReplyMarkup | null) => {
-    sendBotPrivateMessage(bmUser, ownerUid, { text: outText, replyMarkup }, callbacks);
+    botMessages.push(sendBotPrivateMessage(bmUser, ownerUid, { text: outText, replyMarkup }, callbacks));
   };
 
+  const execute = async (): Promise<void> => {
   // Global commands always work and reset session when appropriate
   if (cmdWord === '/cancel') {
     if (db.botMotherSessions[ownerUid]) {
@@ -1126,6 +1120,13 @@ export async function handleBotMotherMessage(
       inline_keyboard: [[{ text: '« Back to Bot', callback_data: `bm:bot:${targetBot.botUid}` }]],
     });
   }
+  };
+
+  await execute();
+  if (botMessages.length > 0) {
+    await persistDb();
+  }
+  return botMessages;
 }
 
 export async function handleBotMotherCallback(
@@ -1134,17 +1135,27 @@ export async function handleBotMotherCallback(
   messageId: string,
   data: string,
   callbacks: BotEmitCallbacks
-): Promise<{ text?: string; show_alert?: boolean }> {
+): Promise<{
+  text?: string;
+  show_alert?: boolean;
+  botMessages: Message[];
+  updatedMessage: Message | null;
+}> {
   const ownerUid = user.uid;
   const bmUser = db.users[CB_BOTMOTHER_UID];
-  if (!bmUser) return { text: 'BotMother unavailable.' };
+  const botMessages: Message[] = [];
+  let updatedMessage: Message | null = null;
+  if (!bmUser) return { text: 'BotMother unavailable.', botMessages, updatedMessage };
 
   const editPanel = (text: string, markup?: BotReplyMarkup | null) => {
-    editBotPrivateMessage(chatId, messageId, text, markup ?? null, ownerUid, callbacks);
+    const edited = editBotPrivateMessage(chatId, messageId, text, markup ?? null, ownerUid, callbacks);
+    if (edited) updatedMessage = edited;
   };
   const sendPrompt = (text: string, markup?: BotReplyMarkup | null) => {
-    sendBotPrivateMessage(bmUser, ownerUid, { text, replyMarkup: markup ?? null }, callbacks);
+    botMessages.push(sendBotPrivateMessage(bmUser, ownerUid, { text, replyMarkup: markup ?? null }, callbacks));
   };
+
+  const execute = async (): Promise<{ text?: string; show_alert?: boolean }> => {
 
   if (data === 'bm:newbot') {
     db.botMotherSessions[ownerUid] = { step: 'awaiting_newbot_name', updatedAt: Date.now() };
@@ -1314,6 +1325,13 @@ export async function handleBotMotherCallback(
   }
 
   return {};
+  };
+
+  const answer = await execute();
+  if (botMessages.length > 0 || updatedMessage) {
+    await persistDb();
+  }
+  return { ...answer, botMessages, updatedMessage };
 }
 
 // ============================================================================
@@ -1926,23 +1944,35 @@ export function createBotApiMiddleware(callbacks: BotEmitCallbacks): express.Req
           }
 
           case 'getUpdates': {
+            const botUid = botMeta.botUid;
             const offset = Number(params.offset || 0);
             const limit = Math.min(Math.max(Number(params.limit || 50), 1), 100);
             const timeoutSec = Math.min(Math.max(Number(params.timeout || 0), 0), 25);
 
             const collect = () => {
-              const list = Array.isArray(botMeta.updates) ? botMeta.updates : [];
+              const currentBot = db.bots?.[botUid];
+              if (!currentBot) return [];
+              const list = Array.isArray(currentBot.updates) ? currentBot.updates : [];
               if (offset > 0) {
-                botMeta.updates = list.filter((u) => u.update_id >= offset);
-                return botMeta.updates.slice(0, limit);
+                currentBot.updates = list.filter((u) => u.update_id >= offset);
+                return currentBot.updates.slice(0, limit);
               }
               return list.slice(0, limit);
             };
 
             let result = collect();
             if (result.length === 0 && timeoutSec > 0) {
-              await waitForBotUpdate(botMeta.botUid, timeoutSec * 1000);
-              result = collect();
+              const deadline = Date.now() + timeoutSec * 1000;
+              while (result.length === 0) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                await waitForBotUpdate(botUid, Math.min(1000, remaining));
+                result = collect();
+                if (result.length === 0) {
+                  await syncLatestFromRtdbIfStale(0);
+                  result = collect();
+                }
+              }
             }
             if (offset > 0) {
               await persistDb();

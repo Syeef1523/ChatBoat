@@ -384,9 +384,38 @@ export function PrivateChatPage() {
     };
   }, [chatId, chat?.otherUser?.uid, subscribeWs, user?.uid, navigate, showToast, outletCtx, loadChat, searchOpen, searchQuery]);
 
-  // Serverless / HTTP polling fallback when WebSocket is inactive
+  const pollChatRef = useRef<(() => Promise<void>) | null>(null);
+  const burstTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearBurstTimers = useCallback(() => {
+    for (const t of burstTimersRef.current) clearTimeout(t);
+    burstTimersRef.current = [];
+  }, []);
+
+  const triggerBotBurstSync = useCallback(() => {
+    clearBurstTimers();
+    for (const delay of [350, 1000, 2200, 4000]) {
+      const timer = setTimeout(() => {
+        void pollChatRef.current?.();
+      }, delay);
+      burstTimersRef.current.push(timer);
+    }
+  }, [clearBurstTimers]);
+
   useEffect(() => {
-    if (wsConnected || !chatId || searchOpen) return;
+    return () => {
+      clearBurstTimers();
+    };
+  }, [chatId, clearBurstTimers]);
+
+  // Real-time HTTP polling fallback (also keeps bot chats synced across multi-worker / WS proxies)
+  const isBotChat = Boolean(chat?.otherUser?.isBot);
+  useEffect(() => {
+    if (!chatId || searchOpen) return;
+    if (wsConnected && !isBotChat) {
+      pollChatRef.current = null;
+      return;
+    }
     let inFlight = false;
     const poll = async () => {
       if (inFlight) return;
@@ -407,6 +436,23 @@ export function PrivateChatPage() {
           const fresh = res.messages.filter((m) => !m.deletedAt);
           const prevIds = new Set(prev.map((m) => m.messageId));
           sawNewIncoming = fresh.some((m) => !prevIds.has(m.messageId) && m.senderId !== user?.uid);
+          if (
+            prev.length === fresh.length &&
+            prev.every((m, idx) => {
+              const f = fresh[idx];
+              return (
+                f &&
+                m.messageId === f.messageId &&
+                m.text === f.text &&
+                m.editedAt === f.editedAt &&
+                m.readBy.length === f.readBy.length &&
+                (m.replyMarkup ? JSON.stringify(m.replyMarkup) : '') ===
+                  (f.replyMarkup ? JSON.stringify(f.replyMarkup) : '')
+              );
+            })
+          ) {
+            return prev;
+          }
           if (prev.length <= fresh.length) return fresh;
           const freshIds = new Set(fresh.map((m) => m.messageId));
           const minFreshTs = fresh[0]?.createdAt ?? Infinity;
@@ -423,13 +469,18 @@ export function PrivateChatPage() {
         inFlight = false;
       }
     };
+    pollChatRef.current = poll;
+    const intervalMs = wsConnected ? 2500 : isBotChat ? 1500 : 2500;
     const timer = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void poll();
       }
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [wsConnected, chatId, searchOpen, user?.uid, outletCtx]);
+    }, intervalMs);
+    return () => {
+      clearInterval(timer);
+      if (pollChatRef.current === poll) pollChatRef.current = null;
+    };
+  }, [wsConnected, isBotChat, chatId, searchOpen, user?.uid, outletCtx]);
 
   const handleBotPhotoUpload = async (file: File) => {
     setBotPhotoPct(0);
@@ -584,9 +635,9 @@ export function PrivateChatPage() {
       imageURL?: string;
       imageURLs?: string[];
       replyToId: string | null;
-    }): Promise<{ message: Message }> => {
+    }): Promise<{ message: Message; botMessages?: Message[] }> => {
       try {
-        return await apiFetch<{ message: Message }>(`/api/chats/${chatId}/messages`, {
+        return await apiFetch<{ message: Message; botMessages?: Message[] }>(`/api/chats/${chatId}/messages`, {
           method: 'POST',
           body: JSON.stringify(msgPayload),
         });
@@ -604,6 +655,19 @@ export function PrivateChatPage() {
       }
     };
 
+    const appendSentAndBotMessages = (sent: Message, botMsgs?: Message[]) => {
+      setMessages((prev) => {
+        let next = prev;
+        const incoming = [sent, ...(botMsgs || [])];
+        for (const m of incoming) {
+          if (!next.some((existing) => existing.messageId === m.messageId)) {
+            next = next === prev ? [...next, m] : [...next, m];
+          }
+        }
+        return next;
+      });
+    };
+
     if (stagedPhotos.length > 0) {
       setUploadErr('');
       setUploadProgress({ current: 1, total: stagedPhotos.length, percent: 0 });
@@ -616,9 +680,7 @@ export function PrivateChatPage() {
           text: text.trim(),
           replyToId: replyTo?.messageId || null,
         });
-        setMessages((prev) =>
-          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
-        );
+        appendSentAndBotMessages(res.message, res.botMessages);
         setText('');
         setReplyTo(null);
         clearStagedPhotos();
@@ -640,9 +702,10 @@ export function PrivateChatPage() {
         text: text.trim(),
         replyToId: replyTo?.messageId || null,
       });
-      setMessages((prev) =>
-        prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
-      );
+      appendSentAndBotMessages(res.message, res.botMessages);
+      if (chat?.otherUser?.isBot && !chat.otherUser.isNonRepliable && !res.botMessages?.length) {
+        triggerBotBurstSync();
+      }
       setText('');
       setReplyTo(null);
       outletCtx?.refreshSidebar?.();
@@ -666,9 +729,9 @@ export function PrivateChatPage() {
           text: text.trim(),
           replyToId: replyTo?.messageId || null,
         };
-        let res: { message: Message };
+        let res: { message: Message; botMessages?: Message[] };
         try {
-          res = await apiFetch<{ message: Message }>(`/api/chats/${chatId}/messages`, {
+          res = await apiFetch<{ message: Message; botMessages?: Message[] }>(`/api/chats/${chatId}/messages`, {
             method: 'POST',
             body: JSON.stringify(msgPayload),
           });
@@ -685,9 +748,15 @@ export function PrivateChatPage() {
             throw err;
           }
         }
-        setMessages((prev) =>
-          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
-        );
+        setMessages((prev) => {
+          let next = prev;
+          for (const m of [res.message, ...(res.botMessages || [])]) {
+            if (!next.some((existing) => existing.messageId === m.messageId)) {
+              next = next === prev ? [...next, m] : [...next, m];
+            }
+          }
+          return next;
+        });
         setText('');
         setReplyTo(null);
         outletCtx?.refreshSidebar?.();
@@ -839,13 +908,19 @@ export function PrivateChatPage() {
       setSending(true);
       setCmdMenuOpen(false);
       try {
-        const res = await apiFetch<{ message: Message; chat?: Chat }>(`/api/chats/${chatId}/messages`, {
+        const res = await apiFetch<{ message: Message; chat?: Chat; botMessages?: Message[] }>(`/api/chats/${chatId}/messages`, {
           method: 'POST',
           body: JSON.stringify({ type: 'text', text: rawText.trim(), replyToId: null }),
         });
-        setMessages((prev) =>
-          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
-        );
+        setMessages((prev) => {
+          let next = prev;
+          for (const m of [res.message, ...(res.botMessages || [])]) {
+            if (!next.some((existing) => existing.messageId === m.messageId)) {
+              next = next === prev ? [...next, m] : [...next, m];
+            }
+          }
+          return next;
+        });
         if (res.chat) {
           setChat((prev) => (prev ? { ...prev, ...res.chat, otherUser: prev.otherUser } : res.chat!));
         }
@@ -857,23 +932,49 @@ export function PrivateChatPage() {
           setSearchParams(nextParams, { replace: true });
         }
         outletCtx?.refreshSidebar?.();
+        if (chat?.otherUser?.isBot && !chat.otherUser.isNonRepliable && !res.botMessages?.length) {
+          triggerBotBurstSync();
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to send message', 'error');
       } finally {
         setSending(false);
       }
     },
-    [chatId, sending, startParam, searchParams, setSearchParams, outletCtx, showToast]
+    [chatId, chat?.otherUser?.isBot, chat?.otherUser?.isNonRepliable, sending, startParam, searchParams, setSearchParams, outletCtx, showToast, triggerBotBurstSync]
   );
 
   const handleInlineCallback = useCallback(
     async (messageId: string, data: string) => {
       if (!chatId) return;
       try {
-        const res = await apiFetch<{ ok: boolean; answer?: { text?: string; show_alert?: boolean } }>(
-          `/api/chats/${chatId}/messages/${messageId}/callback`,
-          { method: 'POST', body: JSON.stringify({ data }) }
-        );
+        const res = await apiFetch<{
+          ok: boolean;
+          answer?: { text?: string; show_alert?: boolean };
+          botMessages?: Message[];
+          updatedMessage?: Message | null;
+        }>(`/api/chats/${chatId}/messages/${messageId}/callback`, {
+          method: 'POST',
+          body: JSON.stringify({ data }),
+        });
+        if (res.updatedMessage || (res.botMessages && res.botMessages.length > 0)) {
+          setMessages((prev) => {
+            let next = prev;
+            if (res.updatedMessage) {
+              const upd = res.updatedMessage;
+              next = next.map((m) => (m.messageId === upd.messageId ? upd : m));
+            }
+            if (res.botMessages && res.botMessages.length > 0) {
+              for (const m of res.botMessages) {
+                if (!next.some((existing) => existing.messageId === m.messageId)) {
+                  next = next === prev ? [...next, m] : [...next, m];
+                }
+              }
+            }
+            return next;
+          });
+          outletCtx?.refreshSidebar?.();
+        }
         if (res.answer?.text) {
           if (res.answer.show_alert) {
             setCallbackAlert(res.answer.text);
@@ -881,11 +982,14 @@ export function PrivateChatPage() {
             showToast(res.answer.text, 'info');
           }
         }
+        if (chat?.otherUser?.isBot && !res.updatedMessage && !res.botMessages?.length) {
+          triggerBotBurstSync();
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Button action failed', 'error');
       }
     },
-    [chatId, showToast]
+    [chatId, outletCtx, showToast]
   );
 
   const handleReplyKeyboardPress = useCallback(

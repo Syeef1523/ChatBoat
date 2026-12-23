@@ -1,6 +1,6 @@
 // @ts-nocheck
-const SW_VERSION = 'chatboat-sw-v1.1.2';
-const CACHE_NAME = 'chatboat-app-shell-v1.1.2';
+const SW_VERSION = 'chatboat-sw-v1.2.2';
+const CACHE_NAME = 'chatboat-app-shell-v1.2.2';
 const DB_NAME = 'chatboat_sw_db';
 const DB_STORE = 'kv';
 const DEFAULT_API_BASE = 'https://chatboat.orgs.bd';

@@ -1,9 +1,9 @@
 // server/prodEntry.ts
 import "dotenv/config";
 import express2 from "express";
-import fs4 from "node:fs";
+import fs from "node:fs";
 import http from "node:http";
-import path4 from "node:path";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // server/app.ts
@@ -12,9 +12,6 @@ import express from "express";
 import cookieParser from "cookie-parser";
 
 // server/store.ts
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import crypto from "node:crypto";
 
 // server/rtdb.ts
@@ -25,11 +22,34 @@ function getRtdbBaseUrl() {
   const node = process.env.CHATBOAT_RTDB_KEY || DEFAULT_RTDB_NODE;
   return `${base}/chatboat_server/${encodeURIComponent(node)}`;
 }
+var MAX_MEMORY_UPLOADS = 30;
+var memoryUploadCache = /* @__PURE__ */ new Map();
+function cacheUploadInMemory(imageId, record) {
+  const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeId) return;
+  if (memoryUploadCache.has(safeId)) {
+    memoryUploadCache.delete(safeId);
+  }
+  memoryUploadCache.set(safeId, record);
+  while (memoryUploadCache.size > MAX_MEMORY_UPLOADS) {
+    const oldestKey = memoryUploadCache.keys().next().value;
+    if (!oldestKey) break;
+    memoryUploadCache.delete(oldestKey);
+  }
+}
+function getCachedUploadFromMemory(imageId) {
+  const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const entry = memoryUploadCache.get(safeId);
+  if (!entry) return null;
+  memoryUploadCache.delete(safeId);
+  memoryUploadCache.set(safeId, entry);
+  return entry;
+}
 async function fetchRtdbStateTimestamp() {
   try {
     const res = await fetch(`${getRtdbBaseUrl()}/state/updatedAt.json`, {
       method: "GET",
-      signal: AbortSignal.timeout(4e3)
+      signal: AbortSignal.timeout(3e3)
     });
     if (res.status === 401 || res.status === 403) return { status: "denied" };
     if (!res.ok) return { status: "error" };
@@ -43,7 +63,7 @@ async function fetchRtdbState() {
   try {
     const res = await fetch(`${getRtdbBaseUrl()}/state.json`, {
       method: "GET",
-      signal: AbortSignal.timeout(8e3)
+      signal: AbortSignal.timeout(7e3)
     });
     if (res.status === 401 || res.status === 403) return { status: "denied" };
     if (!res.ok) return { status: "error" };
@@ -59,7 +79,7 @@ async function pushRtdbState(envelope) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(envelope),
-      signal: AbortSignal.timeout(1e4)
+      signal: AbortSignal.timeout(8e3)
     });
     if (res.status === 401 || res.status === 403) return "denied";
     return res.ok ? "ok" : "error";
@@ -77,21 +97,28 @@ async function pushRtdbUpload(imageId, record) {
       signal: AbortSignal.timeout(15e3)
     });
     if (res.status === 401 || res.status === 403) return "denied";
-    return res.ok ? "ok" : "error";
+    if (res.ok) {
+      cacheUploadInMemory(safeId, record);
+      return "ok";
+    }
+    return "error";
   } catch {
     return "error";
   }
 }
 async function fetchRtdbUpload(imageId) {
+  const cached = getCachedUploadFromMemory(imageId);
+  if (cached) return cached;
   try {
     const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, "");
     const res = await fetch(`${getRtdbBaseUrl()}/uploads/${encodeURIComponent(safeId)}.json`, {
       method: "GET",
-      signal: AbortSignal.timeout(1e4)
+      signal: AbortSignal.timeout(8e3)
     });
     if (!res.ok) return null;
     const data = await res.json();
     if (!data || typeof data.base64 !== "string") return null;
+    cacheUploadInMemory(safeId, data);
     return data;
   } catch {
     return null;
@@ -165,9 +192,6 @@ function extractPhoneCandidatesForLogin(rawIdentifier) {
 // server/store.ts
 var STORY_TTL_MS = 24 * 60 * 60 * 1e3;
 var IS_SERVERLESS = Boolean(typeof window !== "undefined");
-var DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), "chatboat-data") : path.resolve(process.cwd(), "data");
-var DATA_FILE = path.join(DATA_DIR, "chatboat.json");
-var UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 var EMPTY_STATE = {
   meta: { updatedAt: 0, revision: 0 },
   users: {},
@@ -205,56 +229,41 @@ var EMPTY_STATE = {
   ownerMessageSetting: "everyone",
   ownerAllowedUsernames: []
 };
-function loadInitialState() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      const state = {
-        ...EMPTY_STATE,
-        ...parsed
-      };
-      for (const [chatId, list] of Object.entries(state.messages || {})) {
-        if (!Array.isArray(list)) continue;
-        state.messages[chatId] = list.filter(
-          (m) => !m.deletedAt && m.text !== "This message was deleted."
-        );
-        const chat = state.chats?.[chatId];
-        if (chat && chat.lastMessage === "This message was deleted.") {
-          const latest = state.messages[chatId][state.messages[chatId].length - 1];
-          chat.lastMessage = latest ? latest.type === "image" ? latest.text ? `Photo: ${latest.text}` : "Photo" : latest.text.slice(0, 120) : "";
-          chat.lastMessageType = latest ? latest.type : "none";
-          chat.lastMessageSenderId = latest ? latest.senderId : null;
-          chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
-        }
-      }
-      for (const [groupId, list] of Object.entries(state.groupMessages || {})) {
-        if (!Array.isArray(list)) continue;
-        state.groupMessages[groupId] = list.filter(
-          (m) => !m.deletedAt && m.text !== "This message was deleted."
-        );
-        const group = state.groups?.[groupId];
-        if (group && group.lastMessage.endsWith("This message was deleted.")) {
-          const latest = state.groupMessages[groupId][state.groupMessages[groupId].length - 1];
-          if (!latest) {
-            group.lastMessage = "No messages yet";
-            group.lastMessageAt = group.createdAt;
-          } else {
-            const senderName = state.users?.[latest.senderId]?.displayName || "Member";
-            group.lastMessage = latest.type === "system" ? latest.text.slice(0, 100) : `${senderName}: ${latest.type === "image" ? "Photo" : latest.text.slice(0, 80)}`;
-            group.lastMessageAt = latest.createdAt;
-          }
-        }
-      }
-      return state;
+function sanitizeLoadedMessages(state) {
+  for (const [chatId, list] of Object.entries(state.messages || {})) {
+    if (!Array.isArray(list)) continue;
+    state.messages[chatId] = list.filter(
+      (m) => !m.deletedAt && m.text !== "This message was deleted."
+    );
+    const chat = state.chats?.[chatId];
+    if (chat && chat.lastMessage === "This message was deleted.") {
+      const latest = state.messages[chatId][state.messages[chatId].length - 1];
+      chat.lastMessage = latest ? latest.type === "image" ? latest.text ? `Photo: ${latest.text}` : "Photo" : latest.text.slice(0, 120) : "";
+      chat.lastMessageType = latest ? latest.type : "none";
+      chat.lastMessageSenderId = latest ? latest.senderId : null;
+      chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
     }
-  } catch (err) {
-    console.error("Failed to load ChatBoat database, initializing fresh store:", err);
   }
-  return structuredClone(EMPTY_STATE);
+  for (const [groupId, list] of Object.entries(state.groupMessages || {})) {
+    if (!Array.isArray(list)) continue;
+    state.groupMessages[groupId] = list.filter(
+      (m) => !m.deletedAt && m.text !== "This message was deleted."
+    );
+    const group = state.groups?.[groupId];
+    if (group && group.lastMessage.endsWith("This message was deleted.")) {
+      const latest = state.groupMessages[groupId][state.groupMessages[groupId].length - 1];
+      if (!latest) {
+        group.lastMessage = "No messages yet";
+        group.lastMessageAt = group.createdAt;
+      } else {
+        const senderName = state.users?.[latest.senderId]?.displayName || "Member";
+        group.lastMessage = latest.type === "system" ? latest.text.slice(0, 100) : `${senderName}: ${latest.type === "image" ? "Photo" : latest.text.slice(0, 80)}`;
+        group.lastMessageAt = latest.createdAt;
+      }
+    }
+  }
 }
-var db = loadInitialState();
+var db = structuredClone(EMPTY_STATE);
 var CB_NOTIFICATIONS_BOT_UID = "bot_cb_notifications";
 var CB_NOTIFICATIONS_BOT_USERNAME = "cbnoti";
 var CB_BOTMOTHER_UID = "bot_cb_botmother";
@@ -512,6 +521,8 @@ var rtdbHydrated = false;
 var rtdbDeniedWarned = false;
 var hasLocalWrites = false;
 var lastRtdbCheckAt = 0;
+var writeEpoch = 0;
+var lastRemoteRevision = 0;
 function getMaxDbTimestamp(state) {
   let maxTs = state.meta?.updatedAt || 0;
   for (const u of Object.values(state.users || {})) {
@@ -531,6 +542,7 @@ function getMaxDbTimestamp(state) {
 function applyRemoteStateInPlace(remoteDb) {
   const merged = structuredClone(EMPTY_STATE);
   Object.assign(merged, remoteDb);
+  sanitizeLoadedMessages(merged);
   for (const key of Object.keys(db)) {
     delete db[key];
   }
@@ -538,35 +550,6 @@ function applyRemoteStateInPlace(remoteDb) {
   ensureSystemBots();
   ensureUserIdentityMigrations();
   ensureOfficialNewsChannel();
-}
-async function writeLocalCache(serialized) {
-  try {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    const tmpFile = `${DATA_FILE}.${process.pid}.tmp`;
-    await fs.promises.writeFile(tmpFile, serialized, "utf-8");
-    await fs.promises.rename(tmpFile, DATA_FILE);
-  } catch {
-  }
-}
-async function syncPendingLocalUploadsToRtdb() {
-  for (const meta of Object.values(db.imageMetadata || {})) {
-    if (!meta.url.startsWith("/api/uploads/")) continue;
-    const filename = path.basename(meta.url);
-    const filePath = path.join(UPLOADS_DIR, filename);
-    if (!fs.existsSync(filePath)) continue;
-    try {
-      const buf = await fs.promises.readFile(filePath);
-      const ext = path.extname(filename).replace(".", "").toLowerCase() || "jpg";
-      await pushRtdbUpload(meta.imageId, {
-        ext,
-        mimeType: meta.mimeType || "image/jpeg",
-        base64: buf.toString("base64"),
-        sizeBytes: buf.length,
-        createdAt: meta.createdAt || Date.now()
-      });
-    } catch {
-    }
-  }
 }
 async function hydrateDbFromRtdb() {
   const res = await fetchRtdbState();
@@ -585,14 +568,15 @@ async function hydrateDbFromRtdb() {
   if (res.data && res.data.payload) {
     try {
       const remoteDb = JSON.parse(res.data.payload);
-      const remoteUpdatedAt = res.data.updatedAt || remoteDb.meta?.updatedAt || 0;
-      const localUpdatedAt = db.meta?.updatedAt || 0;
-      if (!hasLocalWrites && (remoteUpdatedAt > localUpdatedAt || (res.data.revision || 0) > (db.meta?.revision || 0))) {
+      const remoteUpdatedAt = Math.max(res.data.updatedAt || 0, remoteDb.meta?.updatedAt || 0);
+      const remoteRevision = Math.max(res.data.revision || 0, remoteDb.meta?.revision || 0);
+      remoteDb.meta = { updatedAt: remoteUpdatedAt, revision: remoteRevision };
+      if (!hasLocalWrites) {
         applyRemoteStateInPlace(remoteDb);
-        await writeLocalCache(JSON.stringify(db, null, 2));
-        rtdbHydrated = true;
-        return;
       }
+      lastRemoteRevision = Math.max(lastRemoteRevision, remoteRevision);
+      rtdbHydrated = true;
+      return;
     } catch (err) {
       console.error("Failed to parse Firebase RTDB state:", err);
     }
@@ -602,16 +586,14 @@ async function hydrateDbFromRtdb() {
     updatedAt: Math.max(now, getMaxDbTimestamp(db)),
     revision: Math.max(1, (db.meta?.revision || 0) + 1)
   };
-  const serialized = JSON.stringify(db);
   const pushStatus = await pushRtdbState({
     updatedAt: db.meta.updatedAt,
     revision: db.meta.revision,
-    payload: serialized
+    payload: JSON.stringify(db)
   });
   if (pushStatus === "ok") {
+    lastRemoteRevision = db.meta.revision;
     rtdbHydrated = true;
-    await writeLocalCache(JSON.stringify(db, null, 2));
-    await syncPendingLocalUploadsToRtdb();
   }
 }
 var hydratePromise = null;
@@ -624,66 +606,113 @@ async function ensureRtdbReady() {
   }
   await hydratePromise;
 }
-async function syncLatestFromRtdbIfStale(maxAgeMs = IS_SERVERLESS ? 1500 : 8e3) {
+var syncPromise = null;
+async function runSyncLatestFromRtdb() {
   if (writing) return;
-  const now = Date.now();
-  if (now - lastRtdbCheckAt < maxAgeMs) return;
-  lastRtdbCheckAt = now;
-  if (!rtdbHydrated) {
-    await ensureRtdbReady();
-    return;
-  }
+  const epochBefore = writeEpoch;
   const tsRes = await fetchRtdbStateTimestamp();
+  lastRtdbCheckAt = Date.now();
   if (tsRes.status !== "ok" || tsRes.data === null) return;
+  if (writing || writeEpoch !== epochBefore) return;
   if (tsRes.data <= (db.meta?.updatedAt || 0)) return;
   const fullRes = await fetchRtdbState();
+  lastRtdbCheckAt = Date.now();
+  if (writing || writeEpoch !== epochBefore) return;
   if (fullRes.status === "ok" && fullRes.data?.payload) {
     try {
       const remoteDb = JSON.parse(fullRes.data.payload);
+      const remoteUpdatedAt = Math.max(fullRes.data.updatedAt || 0, remoteDb.meta?.updatedAt || 0);
+      const remoteRevision = Math.max(fullRes.data.revision || 0, remoteDb.meta?.revision || 0);
+      const localUpdatedAt = db.meta?.updatedAt || 0;
+      const localRevision = db.meta?.revision || 0;
+      if (remoteUpdatedAt < localUpdatedAt || remoteUpdatedAt === localUpdatedAt && remoteRevision <= localRevision) {
+        return;
+      }
+      remoteDb.meta = { updatedAt: remoteUpdatedAt, revision: remoteRevision };
       applyRemoteStateInPlace(remoteDb);
-      await writeLocalCache(JSON.stringify(db, null, 2));
+      lastRemoteRevision = Math.max(lastRemoteRevision, remoteRevision);
     } catch {
     }
   }
 }
+async function syncLatestFromRtdbIfStale(maxAgeMs = 4e3) {
+  if (writing) return;
+  if (!rtdbHydrated) {
+    await ensureRtdbReady();
+    return;
+  }
+  const now = Date.now();
+  if (maxAgeMs > 0 && now - lastRtdbCheckAt < maxAgeMs) return;
+  if (!syncPromise) {
+    syncPromise = runSyncLatestFromRtdb().finally(() => {
+      syncPromise = null;
+    });
+  }
+  await syncPromise;
+}
+var activePersistPromise = null;
 async function persistDb() {
+  if (!rtdbHydrated) {
+    await ensureRtdbReady();
+    if (!rtdbHydrated) {
+      console.warn("Skipping Firebase RTDB write because database is not yet hydrated.");
+      return;
+    }
+  }
   hasLocalWrites = true;
+  writeEpoch += 1;
   if (writing) {
     writePending = true;
+    if (activePersistPromise) {
+      await activePersistPromise;
+    }
     return;
   }
   writing = true;
-  try {
-    db.meta = {
-      updatedAt: Date.now(),
-      revision: (db.meta?.revision || 0) + 1
-    };
-    const pretty = JSON.stringify(db, null, 2);
-    await writeLocalCache(pretty);
-    const status = await pushRtdbState({
-      updatedAt: db.meta.updatedAt,
-      revision: db.meta.revision,
-      payload: JSON.stringify(db)
-    });
-    if (status === "ok") {
-      if (!rtdbHydrated) {
-        rtdbHydrated = true;
-        rtdbDeniedWarned = false;
-        void syncPendingLocalUploadsToRtdb();
-      }
-    } else if (status === "denied" && !rtdbDeniedWarned) {
-      rtdbDeniedWarned = true;
-      console.warn("Firebase RTDB write denied \u2014 update Realtime Database rules to enable cloud persistence.");
+  activePersistPromise = (async () => {
+    try {
+      do {
+        writePending = false;
+        writeEpoch += 1;
+        const prevMeta = db.meta ? { ...db.meta } : { updatedAt: 0, revision: 0 };
+        const nextMeta = {
+          updatedAt: Math.max(Date.now(), prevMeta.updatedAt + 1),
+          revision: Math.max(prevMeta.revision, lastRemoteRevision) + 1
+        };
+        db.meta = nextMeta;
+        const envelope = {
+          updatedAt: nextMeta.updatedAt,
+          revision: nextMeta.revision,
+          payload: JSON.stringify(db)
+        };
+        let status = await pushRtdbState(envelope);
+        if (status === "error") {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          status = await pushRtdbState(envelope);
+        }
+        if (status === "ok") {
+          rtdbHydrated = true;
+          rtdbDeniedWarned = false;
+          lastRemoteRevision = Math.max(lastRemoteRevision, nextMeta.revision);
+          lastRtdbCheckAt = Date.now();
+        } else {
+          db.meta = prevMeta;
+          if (status === "denied" && !rtdbDeniedWarned) {
+            rtdbDeniedWarned = true;
+            console.warn("Firebase RTDB write denied \u2014 update Realtime Database rules to enable cloud persistence.");
+          } else if (status === "error") {
+            console.error("Firebase RTDB write failed after retry.");
+          }
+        }
+      } while (writePending);
+    } catch (err) {
+      console.error("Error persisting ChatBoat store directly to Firebase RTDB:", err);
+    } finally {
+      writing = false;
+      activePersistPromise = null;
     }
-  } catch (err) {
-    console.error("Error persisting ChatBoat store:", err);
-  } finally {
-    writing = false;
-    if (writePending) {
-      writePending = false;
-      await persistDb();
-    }
-  }
+  })();
+  await activePersistPromise;
 }
 function generateId(prefix = "") {
   const raw = crypto.randomBytes(10).toString("hex");
@@ -1261,9 +1290,8 @@ import crypto2 from "node:crypto";
 
 // server/bots.ts
 import dns from "node:dns/promises";
-import fs2 from "node:fs";
 import net from "node:net";
-import path2 from "node:path";
+import path from "node:path";
 import multer from "multer";
 var BOT_TOKEN_FORMAT_RE = /^(\d{6,16}):([A-Za-z0-9_-]{10,64})$/;
 var BOT_ROUTE_RE = /^\/bot(\d{6,16}:[A-Za-z0-9_-]{10,64})\/([A-Za-z0-9_]+)\/?$/;
@@ -1535,23 +1563,19 @@ async function uploadBufferToImgbbOrFallback(buffer, mimeType, ownerUid, context
     }
   }
   if (!url) {
-    const extFromName = path2.extname(originalName).replace(".", "").toLowerCase();
+    const extFromName = path.extname(originalName).replace(".", "").toLowerCase();
     const ext = EXT_BY_MIME[mime] || (extFromName && ["jpg", "jpeg", "png", "webp", "gif"].includes(extFromName) ? extFromName : "jpg");
     const normalizedMime = mime === "image/jpg" ? "image/jpeg" : `image/${ext === "jpg" ? "jpeg" : ext}`;
     const filename = `${imageId}.${ext}`;
-    try {
-      await fs2.promises.mkdir(UPLOADS_DIR, { recursive: true });
-      await fs2.promises.writeFile(path2.join(UPLOADS_DIR, filename), buffer);
-    } catch {
-    }
-    await pushRtdbUpload(imageId, {
+    const status = await pushRtdbUpload(imageId, {
       ext,
       mimeType: normalizedMime,
       base64: buffer.toString("base64"),
       sizeBytes: buffer.length,
       createdAt: Date.now()
     });
-    if (IS_SERVERLESS && !apiKey) {
+    if (status !== "ok") {
+      throw new Error("Could not persist bot photo to Firebase storage. Please retry.");
     }
     url = `/api/uploads/${filename}`;
     thumbUrl = url;
@@ -1961,112 +1985,114 @@ function permanentlyDeleteBot(botUid) {
 }
 async function handleBotMotherMessage(senderUser, userMessage, callbacks) {
   const bmUser = db.users[CB_BOTMOTHER_UID];
-  if (!bmUser) return;
+  if (!bmUser) return [];
   const ownerUid = senderUser.uid;
   const text = String(userMessage.text || "").trim();
   const cmdWord = text.startsWith("/") ? text.split(/\s+/)[0].toLowerCase().split("@")[0] : "";
+  const botMessages = [];
   const reply = (outText, replyMarkup) => {
-    sendBotPrivateMessage(bmUser, ownerUid, { text: outText, replyMarkup }, callbacks);
+    botMessages.push(sendBotPrivateMessage(bmUser, ownerUid, { text: outText, replyMarkup }, callbacks));
   };
-  if (cmdWord === "/cancel") {
-    if (db.botMotherSessions[ownerUid]) {
-      delete db.botMotherSessions[ownerUid];
-      await persistDb();
-      reply("The current operation has been cancelled. Send /mybots or /newbot anytime.");
-    } else {
-      reply("No active command to cancel. I wasn't doing anything anyway!");
-    }
-    return;
-  }
-  if (cmdWord === "/start" || cmdWord === "/help") {
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    reply(buildBotMotherWelcomeText(), buildBotMotherHomeMarkup());
-    return;
-  }
-  if (cmdWord === "/newbot") {
-    db.botMotherSessions[ownerUid] = { step: "awaiting_newbot_name", updatedAt: Date.now() };
-    await persistDb();
-    reply(
-      `Alright, a new bot! How are we going to call it? Please choose a **name** for your bot.
-
-Send /cancel to abort.`
-    );
-    return;
-  }
-  if (cmdWord === "/mybots") {
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    const view = buildMyBotsMarkup(ownerUid);
-    reply(view.text, view.markup);
-    return;
-  }
-  const pickerMap = {
-    "/token": { prefix: "bm:token", prompt: "Choose a bot to view its API token:" },
-    "/revoke": { prefix: "bm:revoke_ask", prompt: "Choose a bot to revoke its API token:" },
-    "/setname": { prefix: "bm:edit:name", prompt: "Choose a bot to change its name:" },
-    "/setabouttext": { prefix: "bm:edit:about", prompt: "Choose a bot to change its about text:" },
-    "/setdescription": { prefix: "bm:edit:desc", prompt: "Choose a bot to change its description:" },
-    "/setuserpic": { prefix: "bm:edit:pic", prompt: "Choose a bot to change its profile photo:" },
-    "/setcommands": { prefix: "bm:edit:cmds", prompt: "Choose a bot to update its commands list:" },
-    "/setwebhook": { prefix: "bm:edit:webhook", prompt: "Choose a bot to configure or remove its webhook:" },
-    "/deletebot": { prefix: "bm:del_ask", prompt: "Choose a bot to delete permanently:" }
-  };
-  if (pickerMap[cmdWord]) {
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    const spec = pickerMap[cmdWord];
-    const view = buildBotPickerPrompt(ownerUid, spec.prefix, spec.prompt);
-    reply(view.text, view.markup);
-    return;
-  }
-  const session = db.botMotherSessions[ownerUid];
-  if (!session) {
-    reply(
-      `Sorry, I didn't understand that command.
-Send /help to see all commands or tap a button below.`,
-      buildBotMotherHomeMarkup()
-    );
-    return;
-  }
-  if (session.step === "awaiting_newbot_name") {
-    if (!text || text.length > 48) {
-      reply("Please send a valid bot name (1\u201348 characters).");
+  const execute = async () => {
+    if (cmdWord === "/cancel") {
+      if (db.botMotherSessions[ownerUid]) {
+        delete db.botMotherSessions[ownerUid];
+        await persistDb();
+        reply("The current operation has been cancelled. Send /mybots or /newbot anytime.");
+      } else {
+        reply("No active command to cancel. I wasn't doing anything anyway!");
+      }
       return;
     }
-    session.step = "awaiting_newbot_username";
-    session.tempName = text;
-    session.updatedAt = Date.now();
-    await persistDb();
-    reply(
-      `Good. Now let's choose a **username** for your bot.
+    if (cmdWord === "/start" || cmdWord === "/help") {
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      reply(buildBotMotherWelcomeText(), buildBotMotherHomeMarkup());
+      return;
+    }
+    if (cmdWord === "/newbot") {
+      db.botMotherSessions[ownerUid] = { step: "awaiting_newbot_name", updatedAt: Date.now() };
+      await persistDb();
+      reply(
+        `Alright, a new bot! How are we going to call it? Please choose a **name** for your bot.
+
+Send /cancel to abort.`
+      );
+      return;
+    }
+    if (cmdWord === "/mybots") {
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      const view = buildMyBotsMarkup(ownerUid);
+      reply(view.text, view.markup);
+      return;
+    }
+    const pickerMap = {
+      "/token": { prefix: "bm:token", prompt: "Choose a bot to view its API token:" },
+      "/revoke": { prefix: "bm:revoke_ask", prompt: "Choose a bot to revoke its API token:" },
+      "/setname": { prefix: "bm:edit:name", prompt: "Choose a bot to change its name:" },
+      "/setabouttext": { prefix: "bm:edit:about", prompt: "Choose a bot to change its about text:" },
+      "/setdescription": { prefix: "bm:edit:desc", prompt: "Choose a bot to change its description:" },
+      "/setuserpic": { prefix: "bm:edit:pic", prompt: "Choose a bot to change its profile photo:" },
+      "/setcommands": { prefix: "bm:edit:cmds", prompt: "Choose a bot to update its commands list:" },
+      "/setwebhook": { prefix: "bm:edit:webhook", prompt: "Choose a bot to configure or remove its webhook:" },
+      "/deletebot": { prefix: "bm:del_ask", prompt: "Choose a bot to delete permanently:" }
+    };
+    if (pickerMap[cmdWord]) {
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      const spec = pickerMap[cmdWord];
+      const view = buildBotPickerPrompt(ownerUid, spec.prefix, spec.prompt);
+      reply(view.text, view.markup);
+      return;
+    }
+    const session = db.botMotherSessions[ownerUid];
+    if (!session) {
+      reply(
+        `Sorry, I didn't understand that command.
+Send /help to see all commands or tap a button below.`,
+        buildBotMotherHomeMarkup()
+      );
+      return;
+    }
+    if (session.step === "awaiting_newbot_name") {
+      if (!text || text.length > 48) {
+        reply("Please send a valid bot name (1\u201348 characters).");
+        return;
+      }
+      session.step = "awaiting_newbot_username";
+      session.tempName = text;
+      session.updatedAt = Date.now();
+      await persistDb();
+      reply(
+        `Good. Now let's choose a **username** for your bot.
 It must end in \`bot\` or \`_bot\`. Like this, for example: \`weather_bot\` or \`NewsBot\`.
 
 Use 6\u201324 characters (letters, numbers, underscores).`
-    );
-    return;
-  }
-  if (session.step === "awaiting_newbot_username") {
-    const candidate = text.replace(/^@/, "").trim();
-    if (!BOT_USERNAME_RE.test(candidate)) {
-      reply("Sorry, that username is invalid. Use 6\u201324 characters containing only letters, numbers, and underscores.");
+      );
       return;
     }
-    if (!/bot$/i.test(candidate)) {
-      reply("Sorry, the username must end in `bot` or `_bot`. For example: `my_helper_bot` or `HelperBot`.");
-      return;
-    }
-    const lower = candidate.toLowerCase();
-    if (RESERVED_BOT_USERNAMES.has(lower) || db.usernameRegistry[lower]) {
-      reply(`Sorry, @${candidate} is already taken. Please try another username ending in \`bot\`.`);
-      return;
-    }
-    const botName = session.tempName || candidate;
-    const { botMeta } = createNewUserBot(ownerUid, botName, candidate);
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    reply(
-      `Done! Congratulations on your new bot **${botName}**.
+    if (session.step === "awaiting_newbot_username") {
+      const candidate = text.replace(/^@/, "").trim();
+      if (!BOT_USERNAME_RE.test(candidate)) {
+        reply("Sorry, that username is invalid. Use 6\u201324 characters containing only letters, numbers, and underscores.");
+        return;
+      }
+      if (!/bot$/i.test(candidate)) {
+        reply("Sorry, the username must end in `bot` or `_bot`. For example: `my_helper_bot` or `HelperBot`.");
+        return;
+      }
+      const lower = candidate.toLowerCase();
+      if (RESERVED_BOT_USERNAMES.has(lower) || db.usernameRegistry[lower]) {
+        reply(`Sorry, @${candidate} is already taken. Please try another username ending in \`bot\`.`);
+        return;
+      }
+      const botName = session.tempName || candidate;
+      const { botMeta } = createNewUserBot(ownerUid, botName, candidate);
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      reply(
+        `Done! Congratulations on your new bot **${botName}**.
 You will find it at /b/${botMeta.username} (@${botMeta.username}).
 
 Use this token to access the ChatBoat HTTP Bot API:
@@ -2075,315 +2101,331 @@ Use this token to access the ChatBoat HTTP Bot API:
 Keep your token **secure** and store it safely \u2014 anyone with this token can control your bot.
 
 For full API docs & examples, visit /docs/bots.`,
-      {
-        inline_keyboard: [
-          [
-            { text: `Open @${botMeta.username}`, url: `/b/${botMeta.username}` },
-            { text: "\u2699\uFE0F Manage Bot", callback_data: `bm:bot:${botMeta.botUid}` }
-          ],
-          [{ text: "\u{1F4D6} Bot API Docs", url: "/docs/bots" }]
-        ]
+        {
+          inline_keyboard: [
+            [
+              { text: `Open @${botMeta.username}`, url: `/b/${botMeta.username}` },
+              { text: "\u2699\uFE0F Manage Bot", callback_data: `bm:bot:${botMeta.botUid}` }
+            ],
+            [{ text: "\u{1F4D6} Bot API Docs", url: "/docs/bots" }]
+          ]
+        }
+      );
+      return;
+    }
+    const targetBot = session.targetBotUid ? db.bots[session.targetBotUid] : void 0;
+    const targetUser = session.targetBotUid ? db.users[session.targetBotUid] : void 0;
+    if (!targetBot || !targetUser || targetBot.ownerUid !== ownerUid) {
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      reply("That bot could not be found. Send /mybots to try again.");
+      return;
+    }
+    if (session.step === "awaiting_setname") {
+      if (!text || text.length > 48) {
+        reply("Please send a valid name (1\u201348 characters).");
+        return;
       }
-    );
-    return;
-  }
-  const targetBot = session.targetBotUid ? db.bots[session.targetBotUid] : void 0;
-  const targetUser = session.targetBotUid ? db.users[session.targetBotUid] : void 0;
-  if (!targetBot || !targetUser || targetBot.ownerUid !== ownerUid) {
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    reply("That bot could not be found. Send /mybots to try again.");
-    return;
-  }
-  if (session.step === "awaiting_setname") {
-    if (!text || text.length > 48) {
-      reply("Please send a valid name (1\u201348 characters).");
-      return;
-    }
-    targetUser.displayName = text;
-    targetUser.updatedAt = Date.now();
-    targetBot.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
-    reply(`Success! Bot name updated to **${text}** (@${targetBot.username}).`, {
-      inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
-    });
-    return;
-  }
-  if (session.step === "awaiting_setabout") {
-    const newAbout = text.toLowerCase() === "/empty" ? "" : text.slice(0, 140);
-    targetBot.about = newAbout;
-    targetUser.bio = newAbout;
-    targetUser.updatedAt = Date.now();
-    targetBot.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
-    reply(`Success! About text updated for @${targetBot.username}.`, {
-      inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
-    });
-    return;
-  }
-  if (session.step === "awaiting_setdescription") {
-    const newDesc = text.toLowerCase() === "/empty" ? "" : text.slice(0, 512);
-    targetBot.description = newDesc;
-    targetBot.updatedAt = Date.now();
-    targetUser.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
-    reply(`Success! Welcome description updated for @${targetBot.username}.`, {
-      inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
-    });
-    return;
-  }
-  if (session.step === "awaiting_setuserpic") {
-    const photoUrl = userMessage.type === "image" ? userMessage.imageURL : "";
-    if (!photoUrl) {
-      reply(`Please send a **photo** to set as @${targetBot.username}'s profile picture, or send /cancel.`);
-      return;
-    }
-    targetUser.photoURL = photoUrl;
-    targetUser.updatedAt = Date.now();
-    targetBot.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
-    reply(`Success! Profile photo updated for @${targetBot.username}.`, {
-      inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
-    });
-    return;
-  }
-  if (session.step === "awaiting_setcommands") {
-    const parsed = parseCommandsText(text);
-    if (!parsed.ok) {
-      reply(parsed.error);
-      return;
-    }
-    targetBot.commands = parsed.commands;
-    targetBot.updatedAt = Date.now();
-    targetUser.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
-    reply(
-      parsed.commands.length === 0 ? `Success! Command list cleared for @${targetBot.username}.` : `Success! Updated **${parsed.commands.length}** command(s) for @${targetBot.username}.`,
-      { inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]] }
-    );
-    return;
-  }
-  if (session.step === "awaiting_setwebhook") {
-    if (text.toLowerCase() === "/empty" || text.toLowerCase() === "remove" || text.toLowerCase() === "off") {
-      targetBot.webhookUrl = "";
-      targetBot.webhookSecret = "";
+      targetUser.displayName = text;
+      targetUser.updatedAt = Date.now();
       targetBot.updatedAt = Date.now();
       delete db.botMotherSessions[ownerUid];
       await persistDb();
-      reply(`Webhook removed for @${targetBot.username}. Use \`getUpdates\` long polling to receive updates.`, {
+      callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
+      reply(`Success! Bot name updated to **${text}** (@${targetBot.username}).`, {
         inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
       });
       return;
     }
-    const check = await validateSafeExternalUrl(text, { allowHttp: true });
-    if (!check.ok) {
-      reply(`Invalid webhook URL: ${check.error}
-Send a public HTTPS/HTTP URL, or send /empty to remove the webhook.`);
+    if (session.step === "awaiting_setabout") {
+      const newAbout = text.toLowerCase() === "/empty" ? "" : text.slice(0, 140);
+      targetBot.about = newAbout;
+      targetUser.bio = newAbout;
+      targetUser.updatedAt = Date.now();
+      targetBot.updatedAt = Date.now();
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
+      reply(`Success! About text updated for @${targetBot.username}.`, {
+        inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
+      });
       return;
     }
-    targetBot.webhookUrl = check.url.toString();
-    targetBot.updatedAt = Date.now();
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    reply(`Success! Webhook set for @${targetBot.username}:
+    if (session.step === "awaiting_setdescription") {
+      const newDesc = text.toLowerCase() === "/empty" ? "" : text.slice(0, 512);
+      targetBot.description = newDesc;
+      targetBot.updatedAt = Date.now();
+      targetUser.updatedAt = Date.now();
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
+      reply(`Success! Welcome description updated for @${targetBot.username}.`, {
+        inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
+      });
+      return;
+    }
+    if (session.step === "awaiting_setuserpic") {
+      const photoUrl = userMessage.type === "image" ? userMessage.imageURL : "";
+      if (!photoUrl) {
+        reply(`Please send a **photo** to set as @${targetBot.username}'s profile picture, or send /cancel.`);
+        return;
+      }
+      targetUser.photoURL = photoUrl;
+      targetUser.updatedAt = Date.now();
+      targetBot.updatedAt = Date.now();
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
+      reply(`Success! Profile photo updated for @${targetBot.username}.`, {
+        inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
+      });
+      return;
+    }
+    if (session.step === "awaiting_setcommands") {
+      const parsed = parseCommandsText(text);
+      if (!parsed.ok) {
+        reply(parsed.error);
+        return;
+      }
+      targetBot.commands = parsed.commands;
+      targetBot.updatedAt = Date.now();
+      targetUser.updatedAt = Date.now();
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      callbacks.emitToUser(ownerUid, "user:updated", { user: toPublicUser(targetUser, ownerUid) });
+      reply(
+        parsed.commands.length === 0 ? `Success! Command list cleared for @${targetBot.username}.` : `Success! Updated **${parsed.commands.length}** command(s) for @${targetBot.username}.`,
+        { inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]] }
+      );
+      return;
+    }
+    if (session.step === "awaiting_setwebhook") {
+      if (text.toLowerCase() === "/empty" || text.toLowerCase() === "remove" || text.toLowerCase() === "off") {
+        targetBot.webhookUrl = "";
+        targetBot.webhookSecret = "";
+        targetBot.updatedAt = Date.now();
+        delete db.botMotherSessions[ownerUid];
+        await persistDb();
+        reply(`Webhook removed for @${targetBot.username}. Use \`getUpdates\` long polling to receive updates.`, {
+          inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
+        });
+        return;
+      }
+      const check = await validateSafeExternalUrl(text, { allowHttp: true });
+      if (!check.ok) {
+        reply(`Invalid webhook URL: ${check.error}
+Send a public HTTPS/HTTP URL, or send /empty to remove the webhook.`);
+        return;
+      }
+      targetBot.webhookUrl = check.url.toString();
+      targetBot.updatedAt = Date.now();
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      reply(`Success! Webhook set for @${targetBot.username}:
 \`${targetBot.webhookUrl}\``, {
-      inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
-    });
+        inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${targetBot.botUid}` }]]
+      });
+    }
+  };
+  await execute();
+  if (botMessages.length > 0) {
+    await persistDb();
   }
+  return botMessages;
 }
 async function handleBotMotherCallback(user, chatId, messageId, data, callbacks) {
   const ownerUid = user.uid;
   const bmUser = db.users[CB_BOTMOTHER_UID];
-  if (!bmUser) return { text: "BotMother unavailable." };
+  const botMessages = [];
+  let updatedMessage = null;
+  if (!bmUser) return { text: "BotMother unavailable.", botMessages, updatedMessage };
   const editPanel = (text, markup) => {
-    editBotPrivateMessage(chatId, messageId, text, markup ?? null, ownerUid, callbacks);
+    const edited = editBotPrivateMessage(chatId, messageId, text, markup ?? null, ownerUid, callbacks);
+    if (edited) updatedMessage = edited;
   };
   const sendPrompt = (text, markup) => {
-    sendBotPrivateMessage(bmUser, ownerUid, { text, replyMarkup: markup ?? null }, callbacks);
+    botMessages.push(sendBotPrivateMessage(bmUser, ownerUid, { text, replyMarkup: markup ?? null }, callbacks));
   };
-  if (data === "bm:newbot") {
-    db.botMotherSessions[ownerUid] = { step: "awaiting_newbot_name", updatedAt: Date.now() };
-    await persistDb();
-    sendPrompt(`Alright, a new bot! How are we going to call it? Please choose a **name** for your bot.
+  const execute = async () => {
+    if (data === "bm:newbot") {
+      db.botMotherSessions[ownerUid] = { step: "awaiting_newbot_name", updatedAt: Date.now() };
+      await persistDb();
+      sendPrompt(`Alright, a new bot! How are we going to call it? Please choose a **name** for your bot.
 
 Send /cancel to abort.`);
-    return {};
-  }
-  if (data === "bm:mybots") {
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    const view = buildMyBotsMarkup(ownerUid);
-    editPanel(view.text, view.markup);
-    return {};
-  }
-  const parts = data.split(":");
-  if (parts[1] === "bot" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    const panel = buildBotDetailPanel(bot);
-    editPanel(panel.text, panel.markup);
-    return {};
-  }
-  if (parts[1] === "token" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    editPanel(
-      `Here is the API token for **@${bot.username}** (tap to copy):
+      return {};
+    }
+    if (data === "bm:mybots") {
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      const view = buildMyBotsMarkup(ownerUid);
+      editPanel(view.text, view.markup);
+      return {};
+    }
+    const parts = data.split(":");
+    if (parts[1] === "bot" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      const panel = buildBotDetailPanel(bot);
+      editPanel(panel.text, panel.markup);
+      return {};
+    }
+    if (parts[1] === "token" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      editPanel(
+        `Here is the API token for **@${bot.username}** (tap to copy):
 
 \`${bot.token}\`
 
 Keep it secret!`,
-      {
-        inline_keyboard: [
-          [{ text: "\u267B\uFE0F Revoke Token", callback_data: `bm:revoke_ask:${bot.botUid}` }],
-          [{ text: "\xAB Back to Bot", callback_data: `bm:bot:${bot.botUid}` }]
-        ]
-      }
-    );
-    return {};
-  }
-  if (parts[1] === "revoke_ask" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    editPanel(
-      `Are you sure you want to revoke the API token for **@${bot.username}**?
-The old token will stop working immediately.`,
-      {
-        inline_keyboard: [
-          [
-            { text: "Yes, revoke token", callback_data: `bm:revoke_ok:${bot.botUid}` },
-            { text: "Cancel", callback_data: `bm:bot:${bot.botUid}` }
+        {
+          inline_keyboard: [
+            [{ text: "\u267B\uFE0F Revoke Token", callback_data: `bm:revoke_ask:${bot.botUid}` }],
+            [{ text: "\xAB Back to Bot", callback_data: `bm:bot:${bot.botUid}` }]
           ]
-        ]
-      }
-    );
-    return {};
-  }
-  if (parts[1] === "revoke_ok" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    const nextToken = generateBotApiToken(bot.botId);
-    bot.token = nextToken;
-    bot.tokenHash = hashBotToken(nextToken);
-    bot.updatedAt = Date.now();
-    await persistDb();
-    editPanel(
-      `Your token for **@${bot.username}** has been replaced. The old token is now invalid.
+        }
+      );
+      return {};
+    }
+    if (parts[1] === "revoke_ask" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      editPanel(
+        `Are you sure you want to revoke the API token for **@${bot.username}**?
+The old token will stop working immediately.`,
+        {
+          inline_keyboard: [
+            [
+              { text: "Yes, revoke token", callback_data: `bm:revoke_ok:${bot.botUid}` },
+              { text: "Cancel", callback_data: `bm:bot:${bot.botUid}` }
+            ]
+          ]
+        }
+      );
+      return {};
+    }
+    if (parts[1] === "revoke_ok" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      const nextToken = generateBotApiToken(bot.botId);
+      bot.token = nextToken;
+      bot.tokenHash = hashBotToken(nextToken);
+      bot.updatedAt = Date.now();
+      await persistDb();
+      editPanel(
+        `Your token for **@${bot.username}** has been replaced. The old token is now invalid.
 
 New API Token (tap to copy):
 \`${nextToken}\``,
-      {
-        inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${bot.botUid}` }]]
-      }
-    );
-    return { text: "New token generated!" };
-  }
-  if (parts[1] === "edit" && parts[2] && parts[3]) {
-    const field = parts[2];
-    const bot = db.bots[parts[3]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    const stepMap = {
-      name: {
-        step: "awaiting_setname",
-        prompt: `OK. Send me the new **name** for @${bot.username}.
+        {
+          inline_keyboard: [[{ text: "\xAB Back to Bot", callback_data: `bm:bot:${bot.botUid}` }]]
+        }
+      );
+      return { text: "New token generated!" };
+    }
+    if (parts[1] === "edit" && parts[2] && parts[3]) {
+      const field = parts[2];
+      const bot = db.bots[parts[3]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      const stepMap = {
+        name: {
+          step: "awaiting_setname",
+          prompt: `OK. Send me the new **name** for @${bot.username}.
 Send /cancel to abort.`
-      },
-      about: {
-        step: "awaiting_setabout",
-        prompt: `OK. Send me the new **about text** for @${bot.username} (max 140 chars).
+        },
+        about: {
+          step: "awaiting_setabout",
+          prompt: `OK. Send me the new **about text** for @${bot.username} (max 140 chars).
 Send /empty to clear or /cancel to abort.`
-      },
-      desc: {
-        step: "awaiting_setdescription",
-        prompt: `OK. Send me the new **welcome description** for @${bot.username} (shown before starting the bot).
+        },
+        desc: {
+          step: "awaiting_setdescription",
+          prompt: `OK. Send me the new **welcome description** for @${bot.username} (shown before starting the bot).
 Send /empty to clear or /cancel to abort.`
-      },
-      pic: {
-        step: "awaiting_setuserpic",
-        prompt: `OK. Send me a **photo** to set as the profile picture for @${bot.username}.
+        },
+        pic: {
+          step: "awaiting_setuserpic",
+          prompt: `OK. Send me a **photo** to set as the profile picture for @${bot.username}.
 Send /cancel to abort.`
-      },
-      cmds: {
-        step: "awaiting_setcommands",
-        prompt: `OK. Send me a list of commands for @${bot.username}.
+        },
+        cmds: {
+          step: "awaiting_setcommands",
+          prompt: `OK. Send me a list of commands for @${bot.username}.
 Please use this format:
 
 \`start - Start the bot\`
 \`help - Show help menu\`
 
 Send /empty to clear or /cancel to abort.`
-      },
-      webhook: {
-        step: "awaiting_setwebhook",
-        prompt: `OK. Send me the **Webhook URL** (HTTPS/HTTP) for @${bot.username}.
+        },
+        webhook: {
+          step: "awaiting_setwebhook",
+          prompt: `OK. Send me the **Webhook URL** (HTTPS/HTTP) for @${bot.username}.
 ` + (bot.webhookUrl ? `Current: \`${bot.webhookUrl}\`
 
 ` : "\n") + `Send /empty to remove the webhook, or /cancel to abort.`
-      }
-    };
-    const spec = stepMap[field];
-    if (!spec) return {};
-    db.botMotherSessions[ownerUid] = {
-      step: spec.step,
-      targetBotUid: bot.botUid,
-      updatedAt: Date.now()
-    };
-    await persistDb();
-    sendPrompt(spec.prompt);
-    return {};
-  }
-  if (parts[1] === "del_ask" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    editPanel(
-      `\u26A0\uFE0F Are you sure you want to permanently delete **@${bot.username}**?
+        }
+      };
+      const spec = stepMap[field];
+      if (!spec) return {};
+      db.botMotherSessions[ownerUid] = {
+        step: spec.step,
+        targetBotUid: bot.botUid,
+        updatedAt: Date.now()
+      };
+      await persistDb();
+      sendPrompt(spec.prompt);
+      return {};
+    }
+    if (parts[1] === "del_ask" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      editPanel(
+        `\u26A0\uFE0F Are you sure you want to permanently delete **@${bot.username}**?
 This will revoke its token and remove the bot.`,
-      {
-        inline_keyboard: [
-          [
-            { text: "Yes, delete bot", callback_data: `bm:del_ok:${bot.botUid}` },
-            { text: "Cancel", callback_data: `bm:bot:${bot.botUid}` }
+        {
+          inline_keyboard: [
+            [
+              { text: "Yes, delete bot", callback_data: `bm:del_ok:${bot.botUid}` },
+              { text: "Cancel", callback_data: `bm:bot:${bot.botUid}` }
+            ]
           ]
-        ]
-      }
-    );
-    return {};
-  }
-  if (parts[1] === "del_ok" && parts[2]) {
-    const bot = db.bots[parts[2]];
-    if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
-    const removedUsername = bot.username;
-    const affectedUids = collectAffectedParticipantUids(bot.botUid);
-    for (const chat of Object.values(db.chats || {})) {
-      if (chat.participants.includes(bot.botUid)) {
-        chat.activeReplyKeyboard = null;
-      }
+        }
+      );
+      return {};
     }
-    permanentlyDeleteBot(bot.botUid);
-    delete db.botMotherSessions[ownerUid];
-    await persistDb();
-    if (affectedUids.length > 0) {
-      callbacks.emitToUsers(affectedUids, "user:updated", { user: toDeletedPublicUser(bot.botUid) });
-    }
-    const view = buildMyBotsMarkup(ownerUid);
-    editPanel(`Bot @${removedUsername} has been deleted.
+    if (parts[1] === "del_ok" && parts[2]) {
+      const bot = db.bots[parts[2]];
+      if (!bot || bot.ownerUid !== ownerUid) return { text: "Bot not found.", show_alert: true };
+      const removedUsername = bot.username;
+      const affectedUids = collectAffectedParticipantUids(bot.botUid);
+      for (const chat of Object.values(db.chats || {})) {
+        if (chat.participants.includes(bot.botUid)) {
+          chat.activeReplyKeyboard = null;
+        }
+      }
+      permanentlyDeleteBot(bot.botUid);
+      delete db.botMotherSessions[ownerUid];
+      await persistDb();
+      if (affectedUids.length > 0) {
+        callbacks.emitToUsers(affectedUids, "user:updated", { user: toDeletedPublicUser(bot.botUid) });
+      }
+      const view = buildMyBotsMarkup(ownerUid);
+      editPanel(`Bot @${removedUsername} has been deleted.
 
 ${view.text}`, view.markup);
-    return { text: `@${removedUsername} deleted.` };
+      return { text: `@${removedUsername} deleted.` };
+    }
+    return {};
+  };
+  const answer = await execute();
+  if (botMessages.length > 0 || updatedMessage) {
+    await persistDb();
   }
-  return {};
+  return { ...answer, botMessages, updatedMessage };
 }
 function authenticateBotToken(token) {
   const m = BOT_TOKEN_FORMAT_RE.exec(token);
@@ -2923,21 +2965,33 @@ function createBotApiMiddleware(callbacks) {
             return;
           }
           case "getUpdates": {
+            const botUid = botMeta.botUid;
             const offset = Number(params.offset || 0);
             const limit = Math.min(Math.max(Number(params.limit || 50), 1), 100);
             const timeoutSec = Math.min(Math.max(Number(params.timeout || 0), 0), 25);
             const collect = () => {
-              const list = Array.isArray(botMeta.updates) ? botMeta.updates : [];
+              const currentBot = db.bots?.[botUid];
+              if (!currentBot) return [];
+              const list = Array.isArray(currentBot.updates) ? currentBot.updates : [];
               if (offset > 0) {
-                botMeta.updates = list.filter((u) => u.update_id >= offset);
-                return botMeta.updates.slice(0, limit);
+                currentBot.updates = list.filter((u) => u.update_id >= offset);
+                return currentBot.updates.slice(0, limit);
               }
               return list.slice(0, limit);
             };
             let result = collect();
             if (result.length === 0 && timeoutSec > 0) {
-              await waitForBotUpdate(botMeta.botUid, timeoutSec * 1e3);
-              result = collect();
+              const deadline = Date.now() + timeoutSec * 1e3;
+              while (result.length === 0) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                await waitForBotUpdate(botUid, Math.min(1e3, remaining));
+                result = collect();
+                if (result.length === 0) {
+                  await syncLatestFromRtdbIfStale(0);
+                  result = collect();
+                }
+              }
             }
             if (offset > 0) {
               await persistDb();
@@ -3448,7 +3502,19 @@ function setupWebSocketServer(server) {
     session.lastActiveAt = now;
     user.isOnline = true;
     user.lastSeen = now;
-    void persistDb();
+    void (async () => {
+      await ensureRtdbReady();
+      await syncLatestFromRtdbIfStale(0);
+      const freshSession = db.sessions[sessionId];
+      const freshUser = db.users[user.uid];
+      if (!freshSession || !freshUser) return;
+      const ts = Date.now();
+      freshSession.isOnline = true;
+      freshSession.lastActiveAt = ts;
+      freshUser.isOnline = true;
+      freshUser.lastSeen = ts;
+      await persistDb();
+    })();
     broadcastPresence(user.uid, true, user.lastSeen);
     ws.on("message", async (raw) => {
       try {
@@ -3483,6 +3549,8 @@ function setupWebSocketServer(server) {
           }
         } else if (msg.event === "chat:send" && msg.payload) {
           const requestId = String(msg.payload.requestId || "");
+          await ensureRtdbReady();
+          await syncLatestFromRtdbIfStale(0);
           const currentUser = db.users[user.uid];
           const result = currentUser && !currentUser.isBanned ? await sendPrivateMessageCore(
             currentUser,
@@ -3502,6 +3570,8 @@ function setupWebSocketServer(server) {
           }
         } else if (msg.event === "group:send" && msg.payload) {
           const requestId = String(msg.payload.requestId || "");
+          await ensureRtdbReady();
+          await syncLatestFromRtdbIfStale(0);
           const currentUser = db.users[user.uid];
           const result = currentUser && !currentUser.isBanned ? await sendGroupMessageCore(
             currentUser,
@@ -3543,7 +3613,28 @@ function setupWebSocketServer(server) {
               currentUser.lastSeen = now2;
             }
             if (wasOnline !== nextOnline) {
-              void persistDb();
+              void (async () => {
+                await ensureRtdbReady();
+                await syncLatestFromRtdbIfStale(0);
+                const freshUser = db.users[user.uid];
+                if (!freshUser) return;
+                const ts = Date.now();
+                if (db.sessions[sessionId]) {
+                  db.sessions[sessionId].isOnline = online;
+                  if (online) db.sessions[sessionId].lastActiveAt = ts;
+                }
+                const otherActive = Object.values(db.sessions).some(
+                  (s) => s.sessionId !== sessionId && s.uid === user.uid && s.isOnline === true && ts - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+                );
+                if (online) {
+                  freshUser.isOnline = true;
+                  freshUser.lastSeen = ts;
+                } else if (!otherActive) {
+                  freshUser.isOnline = false;
+                  freshUser.lastSeen = ts;
+                }
+                await persistDb();
+              })();
               broadcastPresence(user.uid, nextOnline, currentUser.lastSeen);
             }
           }
@@ -3581,7 +3672,24 @@ function setupWebSocketServer(server) {
             if (!hasActiveOtherSession) {
               currentUser.isOnline = false;
               currentUser.lastSeen = now2;
-              void persistDb();
+              void (async () => {
+                await ensureRtdbReady();
+                await syncLatestFromRtdbIfStale(0);
+                const freshUser = db.users[user.uid];
+                if (!freshUser) return;
+                const ts = Date.now();
+                if (db.sessions[sessionId]) {
+                  db.sessions[sessionId].isOnline = false;
+                }
+                const otherActive = Object.values(db.sessions).some(
+                  (s) => s.sessionId !== sessionId && s.uid === user.uid && s.isOnline === true && ts - (s.lastActiveAt || 0) <= PRESENCE_ONLINE_TTL_MS
+                );
+                if (!otherActive) {
+                  freshUser.isOnline = false;
+                  freshUser.lastSeen = ts;
+                  await persistDb();
+                }
+              })();
               broadcastPresence(user.uid, false, currentUser.lastSeen);
             }
           }
@@ -3689,8 +3797,7 @@ function requireOwner(req, res, next) {
 
 // server/routes.ts
 import { Router } from "express";
-import fs3 from "node:fs";
-import path3 from "node:path";
+import path2 from "node:path";
 import multer2 from "multer";
 var ALLOWED_IMAGE_MIMES2 = /* @__PURE__ */ new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"]);
 var ALLOWED_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
@@ -4385,32 +4492,12 @@ function createApiRouter() {
     }
     const imageId = match[1];
     const ext = match[2].toLowerCase();
-    const resolved = path3.resolve(UPLOADS_DIR, filename);
-    const uploadsRoot = path3.resolve(UPLOADS_DIR) + path3.sep;
-    if (!resolved.startsWith(uploadsRoot)) {
-      res.status(400).json({ error: "Invalid upload path." });
-      return;
-    }
-    if (fs3.existsSync(resolved)) {
-      res.setHeader("Content-Type", MIME_BY_EXT[ext] || "application/octet-stream");
-      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-      if (req.query.download === "1") {
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      }
-      res.sendFile(resolved);
-      return;
-    }
     const remote = await fetchRtdbUpload(imageId);
     if (!remote) {
       res.status(404).json({ error: "Uploaded image not found." });
       return;
     }
     const buf = Buffer.from(remote.base64, "base64");
-    try {
-      await fs3.promises.mkdir(UPLOADS_DIR, { recursive: true });
-      await fs3.promises.writeFile(resolved, buf);
-    } catch {
-    }
     res.setHeader("Content-Type", remote.mimeType || MIME_BY_EXT[ext] || "application/octet-stream");
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     if (req.query.download === "1") {
@@ -4472,39 +4559,26 @@ function createApiRouter() {
       }
       if (!url) {
         try {
-          const extFromName = path3.extname(req.file.originalname || "").replace(".", "").toLowerCase();
+          const extFromName = path2.extname(req.file.originalname || "").replace(".", "").toLowerCase();
           const ext = EXT_BY_MIME2[mime] || (MIME_BY_EXT[extFromName] ? extFromName : "jpg");
           const normalizedMime = mime === "image/jpg" ? "image/jpeg" : MIME_BY_EXT[ext] || "image/jpeg";
           const filename = `${imageId}.${ext}`;
-          let localSaved = false;
-          try {
-            await fs3.promises.mkdir(UPLOADS_DIR, { recursive: true });
-            await fs3.promises.writeFile(path3.join(UPLOADS_DIR, filename), req.file.buffer);
-            localSaved = true;
-          } catch {
-          }
-          const rtdbRecord = {
+          const rtdbUploadStatus = await pushRtdbUpload(imageId, {
             ext,
             mimeType: normalizedMime,
             base64: req.file.buffer.toString("base64"),
             sizeBytes: req.file.size,
             createdAt: Date.now()
-          };
-          if (IS_SERVERLESS || !localSaved) {
-            const rtdbUploadStatus = await pushRtdbUpload(imageId, rtdbRecord);
-            if (rtdbUploadStatus !== "ok") {
-              res.status(502).json({ error: "Could not persist uploaded image to storage. Please retry." });
-              return;
-            }
-          } else {
-            void pushRtdbUpload(imageId, rtdbRecord).catch(() => {
-            });
+          });
+          if (rtdbUploadStatus !== "ok") {
+            res.status(502).json({ error: "Could not persist uploaded image to Firebase storage. Please retry." });
+            return;
           }
           url = `/api/uploads/${filename}`;
           thumbUrl = url;
-        } catch (fsErr) {
-          console.error("Local/RTDB image fallback write failed:", fsErr);
-          res.status(502).json({ error: "Could not save uploaded image. Please retry." });
+        } catch (rtdbErr) {
+          console.error("Firebase RTDB image upload failed:", rtdbErr);
+          res.status(502).json({ error: "Could not save uploaded image to Firebase. Please retry." });
           return;
         }
       }
@@ -5089,8 +5163,9 @@ function createApiRouter() {
     }
     await persistDb();
     emitToUsers(chat.participants, "chat:message", { chatId, message: msg, chat });
+    let botMessages = [];
     if (otherUid === CB_BOTMOTHER_UID) {
-      await handleBotMotherMessage(req.user, msg, { emitToUser, emitToUsers });
+      botMessages = await handleBotMotherMessage(req.user, msg, { emitToUser, emitToUsers });
     } else if (otherUser.isBot && !otherUser.isNonRepliable) {
       enqueueBotUpdate(
         otherUid,
@@ -5103,7 +5178,7 @@ function createApiRouter() {
       );
       await persistDb();
     }
-    res.status(201).json({ message: msg, chat });
+    res.status(201).json({ message: msg, chat: db.chats[chatId] || chat, botMessages });
   });
   router.post("/chats/:chatId/messages/:messageId/callback", requireVerified, async (req, res) => {
     const uid = req.user.uid;
@@ -5131,8 +5206,9 @@ function createApiRouter() {
       return;
     }
     if (botUid === CB_BOTMOTHER_UID) {
-      const answer = await handleBotMotherCallback(req.user, chatId, messageId, data, { emitToUser, emitToUsers });
-      res.json({ ok: true, answer });
+      const result = await handleBotMotherCallback(req.user, chatId, messageId, data, { emitToUser, emitToUsers });
+      const { botMessages, updatedMessage, ...answer } = result;
+      res.json({ ok: true, answer, botMessages, updatedMessage });
       return;
     }
     const callbackId = generateId("cbq");
@@ -8335,7 +8411,8 @@ function createExpressApp() {
     if (req.path !== "/health") {
       await ensureRtdbReady();
       if (!req.path.startsWith("/uploads/")) {
-        await syncLatestFromRtdbIfStale();
+        const isRead = req.method === "GET" || req.method === "HEAD";
+        await syncLatestFromRtdbIfStale(isRead ? 600 : 0);
       }
     }
     next();
@@ -8381,18 +8458,18 @@ function createExpressApp() {
 
 // server/prodEntry.ts
 function resolveStaticDistDir() {
-  const currentDir = path4.dirname(fileURLToPath(import.meta.url));
+  const currentDir = path3.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path4.resolve(process.cwd(), "dist"),
-    path4.resolve(currentDir, "dist"),
+    path3.resolve(process.cwd(), "dist"),
+    path3.resolve(currentDir, "dist"),
     currentDir
   ];
   for (const dir of candidates) {
-    if (fs4.existsSync(path4.join(dir, "index.html"))) {
+    if (fs.existsSync(path3.join(dir, "index.html"))) {
       return dir;
     }
   }
-  return path4.resolve(process.cwd(), "dist");
+  return path3.resolve(process.cwd(), "dist");
 }
 async function startProductionServer() {
   void ensureRtdbReady().catch((err) => {
@@ -8403,10 +8480,10 @@ async function startProductionServer() {
   const httpServer = http.createServer(app);
   setupWebSocketServer(httpServer);
   const distDir = resolveStaticDistDir();
-  if (fs4.existsSync(path4.join(distDir, "index.html"))) {
+  if (fs.existsSync(path3.join(distDir, "index.html"))) {
     app.use(express2.static(distDir));
     app.get("*", (_req, res) => {
-      res.sendFile(path4.join(distDir, "index.html"));
+      res.sendFile(path3.join(distDir, "index.html"));
     });
   } else {
     app.get("/", (_req, res) => {

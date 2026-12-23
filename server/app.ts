@@ -49,7 +49,8 @@ export function createExpressApp(): express.Express {
     if (req.path !== '/health') {
       await ensureRtdbReady();
       if (!req.path.startsWith('/uploads/')) {
-        await syncLatestFromRtdbIfStale();
+        const isRead = req.method === 'GET' || req.method === 'HEAD';
+        await syncLatestFromRtdbIfStale(isRead ? 600 : 0);
       }
     }
     next();

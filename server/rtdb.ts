@@ -26,11 +26,37 @@ export type RtdbReadResult<T> =
   | { status: 'denied' }
   | { status: 'error' };
 
+const MAX_MEMORY_UPLOADS = 30;
+const memoryUploadCache = new Map<string, RtdbUploadRecord>();
+
+export function cacheUploadInMemory(imageId: string, record: RtdbUploadRecord): void {
+  const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return;
+  if (memoryUploadCache.has(safeId)) {
+    memoryUploadCache.delete(safeId);
+  }
+  memoryUploadCache.set(safeId, record);
+  while (memoryUploadCache.size > MAX_MEMORY_UPLOADS) {
+    const oldestKey = memoryUploadCache.keys().next().value;
+    if (!oldestKey) break;
+    memoryUploadCache.delete(oldestKey);
+  }
+}
+
+export function getCachedUploadFromMemory(imageId: string): RtdbUploadRecord | null {
+  const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const entry = memoryUploadCache.get(safeId);
+  if (!entry) return null;
+  memoryUploadCache.delete(safeId);
+  memoryUploadCache.set(safeId, entry);
+  return entry;
+}
+
 export async function fetchRtdbStateTimestamp(): Promise<RtdbReadResult<number>> {
   try {
     const res = await fetch(`${getRtdbBaseUrl()}/state/updatedAt.json`, {
       method: 'GET',
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(3000),
     });
     if (res.status === 401 || res.status === 403) return { status: 'denied' };
     if (!res.ok) return { status: 'error' };
@@ -45,7 +71,7 @@ export async function fetchRtdbState(): Promise<RtdbReadResult<RtdbStateEnvelope
   try {
     const res = await fetch(`${getRtdbBaseUrl()}/state.json`, {
       method: 'GET',
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(7000),
     });
     if (res.status === 401 || res.status === 403) return { status: 'denied' };
     if (!res.ok) return { status: 'error' };
@@ -62,7 +88,7 @@ export async function pushRtdbState(envelope: RtdbStateEnvelope): Promise<'ok' |
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(envelope),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(8000),
     });
     if (res.status === 401 || res.status === 403) return 'denied';
     return res.ok ? 'ok' : 'error';
@@ -84,22 +110,29 @@ export async function pushRtdbUpload(
       signal: AbortSignal.timeout(15000),
     });
     if (res.status === 401 || res.status === 403) return 'denied';
-    return res.ok ? 'ok' : 'error';
+    if (res.ok) {
+      cacheUploadInMemory(safeId, record);
+      return 'ok';
+    }
+    return 'error';
   } catch {
     return 'error';
   }
 }
 
 export async function fetchRtdbUpload(imageId: string): Promise<RtdbUploadRecord | null> {
+  const cached = getCachedUploadFromMemory(imageId);
+  if (cached) return cached;
   try {
     const safeId = imageId.replace(/[^a-zA-Z0-9_-]/g, '');
     const res = await fetch(`${getRtdbBaseUrl()}/uploads/${encodeURIComponent(safeId)}.json`, {
       method: 'GET',
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as RtdbUploadRecord | null;
     if (!data || typeof data.base64 !== 'string') return null;
+    cacheUploadInMemory(safeId, data);
     return data;
   } catch {
     return null;

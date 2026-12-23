@@ -1,6 +1,5 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import {
@@ -37,7 +36,6 @@ import {
   toDeletedPublicUser,
   toPrivateUser,
   toPublicUser,
-  UPLOADS_DIR,
   verifyPassword,
   type StoredChannelPost,
   type StoredStory,
@@ -919,22 +917,6 @@ export function createApiRouter(): Router {
     }
     const imageId = match[1];
     const ext = match[2].toLowerCase();
-    const resolved = path.resolve(UPLOADS_DIR, filename);
-    const uploadsRoot = path.resolve(UPLOADS_DIR) + path.sep;
-    if (!resolved.startsWith(uploadsRoot)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
-    }
-
-    if (fs.existsSync(resolved)) {
-      res.setHeader('Content-Type', MIME_BY_EXT[ext] || 'application/octet-stream');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      if (req.query.download === '1') {
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      }
-      res.sendFile(resolved);
-      return;
-    }
 
     const remote = await fetchRtdbUpload(imageId);
     if (!remote) {
@@ -943,12 +925,6 @@ export function createApiRouter(): Router {
     }
 
     const buf = Buffer.from(remote.base64, 'base64');
-    try {
-      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
-      await fs.promises.writeFile(resolved, buf);
-    } catch {
-      // local cache best-effort
-    }
     res.setHeader('Content-Type', remote.mimeType || MIME_BY_EXT[ext] || 'application/octet-stream');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     if (req.query.download === '1') {
@@ -1043,36 +1019,22 @@ export function createApiRouter(): Router {
           const ext = EXT_BY_MIME[mime] || (MIME_BY_EXT[extFromName] ? extFromName : 'jpg');
           const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : MIME_BY_EXT[ext] || 'image/jpeg';
           const filename = `${imageId}.${ext}`;
-          let localSaved = false;
-          try {
-            await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
-            await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), req.file.buffer);
-            localSaved = true;
-          } catch {
-            // /tmp write best-effort in serverless runtimes
-          }
-          const rtdbRecord = {
+          const rtdbUploadStatus = await pushRtdbUpload(imageId, {
             ext,
             mimeType: normalizedMime,
             base64: req.file.buffer.toString('base64'),
             sizeBytes: req.file.size,
             createdAt: Date.now(),
-          };
-          if (IS_SERVERLESS || !localSaved) {
-            const rtdbUploadStatus = await pushRtdbUpload(imageId, rtdbRecord);
-            if (rtdbUploadStatus !== 'ok') {
-              res.status(502).json({ error: 'Could not persist uploaded image to storage. Please retry.' });
-              return;
-            }
-          } else {
-            // On persistent Node hosting (cPanel), respond immediately and mirror in the background
-            void pushRtdbUpload(imageId, rtdbRecord).catch(() => {});
+          });
+          if (rtdbUploadStatus !== 'ok') {
+            res.status(502).json({ error: 'Could not persist uploaded image to Firebase storage. Please retry.' });
+            return;
           }
           url = `/api/uploads/${filename}`;
           thumbUrl = url;
-        } catch (fsErr) {
-          console.error('Local/RTDB image fallback write failed:', fsErr);
-          res.status(502).json({ error: 'Could not save uploaded image. Please retry.' });
+        } catch (rtdbErr) {
+          console.error('Firebase RTDB image upload failed:', rtdbErr);
+          res.status(502).json({ error: 'Could not save uploaded image to Firebase. Please retry.' });
           return;
         }
       }
@@ -1759,8 +1721,9 @@ export function createApiRouter(): Router {
     emitToUsers(chat.participants, 'chat:message', { chatId, message: msg, chat });
 
     // Dispatch to BotMother or custom bot if recipient is a bot
+    let botMessages: Message[] = [];
     if (otherUid === CB_BOTMOTHER_UID) {
-      await handleBotMotherMessage(req.user!, msg, { emitToUser, emitToUsers });
+      botMessages = await handleBotMotherMessage(req.user!, msg, { emitToUser, emitToUsers });
     } else if (otherUser.isBot && !otherUser.isNonRepliable) {
       enqueueBotUpdate(
         otherUid,
@@ -1774,7 +1737,7 @@ export function createApiRouter(): Router {
       await persistDb();
     }
 
-    res.status(201).json({ message: msg, chat });
+    res.status(201).json({ message: msg, chat: db.chats[chatId] || chat, botMessages });
   });
 
   // Inline Keyboard callback query endpoint for private bot chats
@@ -1805,8 +1768,9 @@ export function createApiRouter(): Router {
     }
 
     if (botUid === CB_BOTMOTHER_UID) {
-      const answer = await handleBotMotherCallback(req.user!, chatId, messageId, data, { emitToUser, emitToUsers });
-      res.json({ ok: true, answer });
+      const result = await handleBotMotherCallback(req.user!, chatId, messageId, data, { emitToUser, emitToUsers });
+      const { botMessages, updatedMessage, ...answer } = result;
+      res.json({ ok: true, answer, botMessages, updatedMessage });
       return;
     }
 

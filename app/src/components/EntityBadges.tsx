@@ -112,10 +112,58 @@ export function VerifiedBadge({
   );
 }
 
+export function RestrictedBadge({
+  size = 16,
+  className = '',
+  colorClassName = 'text-red-500 dark:text-red-400',
+}: {
+  size?: number;
+  className?: string;
+  colorClassName?: string;
+}) {
+  const rawId = useId();
+  const maskId = `cb-restricted-badge-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const resolvedColorClass = colorClassName.replace(/(^|\s)bg-/g, '$1text-');
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label="Restricted"
+      className={`inline-block shrink-0 ${resolvedColorClass} ${className}`}
+    >
+      <title>Restricted</title>
+      <defs>
+        <mask id={maskId}>
+          {/* Crisp shield emblem */}
+          <path
+            d="M32 5.5L53.5 14C54.4 14.35 55 15.2 55 16.2V30.8C55 45.2 45.1 55.1 32.7 59.2C32.25 59.35 31.75 59.35 31.3 59.2C18.9 55.1 9 45.2 9 30.8V16.2C9 15.2 9.6 14.35 10.5 14L32 5.5Z"
+            fill="#ffffff"
+          />
+          {/* Exclamation cutout for Restricted */}
+          <path
+            d="M32 19.5V34.5"
+            stroke="#000000"
+            strokeWidth="7.2"
+            strokeLinecap="round"
+          />
+          <circle cx="32" cy="45" r="4" fill="#000000" />
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="currentColor" mask={`url(#${maskId})`} />
+    </svg>
+  );
+}
+
 interface EntityNameProps {
   name: string;
   isOfficial?: boolean;
   isVerified?: boolean;
+  isBanned?: boolean;
   badgeSize?: number;
   className?: string;
   nameClassName?: string;
@@ -125,15 +173,18 @@ export function EntityName({
   name,
   isOfficial = false,
   isVerified = false,
+  isBanned = false,
   badgeSize = 16,
   className = '',
   nameClassName = '',
 }: EntityNameProps) {
+  const verifiedSize = Math.max(10, Math.round(badgeSize * 0.84));
   return (
     <span className={`inline-flex items-center gap-1 min-w-0 max-w-full ${className}`}>
+      {isBanned && <RestrictedBadge size={badgeSize} />}
       {isOfficial && <OfficialBadge size={badgeSize} />}
       <span className={`overflow-x-auto whitespace-nowrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden min-w-0 max-w-full ${nameClassName}`}>{name}</span>
-      {isVerified && <VerifiedBadge size={badgeSize} />}
+      {isVerified && <VerifiedBadge size={verifiedSize} />}
     </span>
   );
 }

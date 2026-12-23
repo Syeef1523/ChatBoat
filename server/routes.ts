@@ -5,7 +5,9 @@ import path from 'node:path';
 import multer from 'multer';
 import {
   addNotification,
+  CB_BOTMOTHER_UID,
   CB_NOTIFICATIONS_BOT_UID,
+  collectAffectedParticipantUids,
   db,
   defaultNotificationPrefs,
   defaultPrivacyPrefs,
@@ -32,6 +34,7 @@ import {
   recordAdminLog,
   STORY_TTL_MS,
   syncOwnerPrivilege,
+  toDeletedPublicUser,
   toPrivateUser,
   toPublicUser,
   UPLOADS_DIR,
@@ -49,6 +52,15 @@ import {
 } from './middleware.ts';
 import { broadcastPresence, disconnectUserSockets, emitToUser, emitToUsers, signSessionId } from './ws.ts';
 import { fetchRtdbUpload, pushRtdbUpload } from './rtdb.ts';
+import {
+  buildBotMessageUpdate,
+  enqueueBotUpdate,
+  getPublicBotApiSpec,
+  handleBotMotherCallback,
+  handleBotMotherMessage,
+  registerCallbackOrigin,
+  shouldBotReceiveGroupMessage,
+} from './bots.ts';
 import {
   extractPhoneCandidatesForLogin,
   formatUnknownLocalDigits,
@@ -853,6 +865,7 @@ export function createApiRouter(): Router {
       return;
     }
     const uid = req.user!.uid;
+    const affectedUids = collectAffectedParticipantUids(uid);
     delete db.usernameRegistry[req.user!.usernameLowercase];
     delete db.emailRegistry[req.user!.emailLowercase];
     if (req.user!.userId && db.userIdRegistry[req.user!.userId] === uid) {
@@ -866,8 +879,13 @@ export function createApiRouter(): Router {
     }
     delete db.notifications[uid];
     delete db.userBlocks[uid];
+    delete db.stories?.[uid];
     delete db.users[uid];
+    disconnectUserSockets(uid);
     await persistDb();
+    if (affectedUids.length > 0) {
+      emitToUsers(affectedUids, 'user:updated', { user: toDeletedPublicUser(uid) });
+    }
     res.clearCookie('cb_session', { path: '/' });
     res.json({ ok: true });
   });
@@ -1095,16 +1113,15 @@ export function createApiRouter(): Router {
     } = req.body || {};
 
     if (username !== undefined) {
-      const cleanUsername = String(username).trim();
+      const cleanUsername = String(username).trim().replace(/^@/, '');
       const lower = cleanUsername.toLowerCase();
       if (lower !== user.usernameLowercase) {
-        if (!user.isOwner) {
-          res.status(403).json({ error: 'Only the platform owner can set a custom username (4–32 characters using letters, numbers, and underscores).' });
-          return;
-        }
-        if (!isValidOwnerUsername(cleanUsername)) {
+        const allowOwnerRule = Boolean(user.isOwner);
+        if (!isValidUsernameForUser(cleanUsername, allowOwnerRule)) {
           res.status(400).json({
-            error: 'Owner username must be 4–32 characters using only letters, numbers, and underscores (_).',
+            error: allowOwnerRule
+              ? 'Owner username must be 4–32 characters using only letters, numbers, and underscores (_).'
+              : 'Username must be exactly 6 characters using only letters, numbers, and underscores (_).',
           });
           return;
         }
@@ -1444,16 +1461,14 @@ export function createApiRouter(): Router {
         const other = db.users[otherUid];
         const clearedAt = c.clearedAt[uid] || 0;
         const allMsgs = db.messages[c.chatId] || [];
-        const visibleMsgs = allMsgs.filter((m) => m.createdAt > clearedAt && !m.deletedFor.includes(uid));
+        const visibleMsgs = allMsgs.filter((m) => !m.deletedAt && m.createdAt > clearedAt && !m.deletedFor.includes(uid));
         const latestVisible = visibleMsgs[visibleMsgs.length - 1];
         const lastMessage = latestVisible
-          ? latestVisible.deletedAt
-            ? 'This message was deleted.'
-            : latestVisible.type === 'image'
-              ? latestVisible.text
-                ? `Photo: ${latestVisible.text}`
-                : 'Photo'
-              : latestVisible.text.slice(0, 120)
+          ? latestVisible.type === 'image'
+            ? latestVisible.text
+              ? `Photo: ${latestVisible.text}`
+              : 'Photo'
+            : latestVisible.text.slice(0, 120)
           : allMsgs.length > 0
             ? 'No messages'
             : c.lastMessage;
@@ -1462,7 +1477,7 @@ export function createApiRouter(): Router {
           ...c,
           lastMessage,
           lastMessageAt,
-          otherUser: other ? toPublicUser(other, uid) : null,
+          otherUser: other ? toPublicUser(other, uid) : toDeletedPublicUser(otherUid),
         };
       })
       .sort((a, b) => {
@@ -1572,6 +1587,7 @@ export function createApiRouter(): Router {
     const q = String(req.query.q || '').trim().toLowerCase();
 
     let all = (db.messages[chatId] || []).filter((m) => {
+      if (m.deletedAt) return false;
       if (m.createdAt <= clearedAt) return false;
       if (m.deletedFor.includes(uid)) return false;
       if (q && !m.text.toLowerCase().includes(q)) return false;
@@ -1590,7 +1606,7 @@ export function createApiRouter(): Router {
     const other = db.users[otherUid];
 
     res.json({
-      chat: { ...chat, otherUser: other ? toPublicUser(other, uid) : null },
+      chat: { ...chat, otherUser: other ? toPublicUser(other, uid) : toDeletedPublicUser(otherUid) },
       messages: slice,
       hasMore,
       total,
@@ -1615,7 +1631,11 @@ export function createApiRouter(): Router {
 
     const otherUid = chat.participants.find((p) => p !== uid)!;
     const otherUser = db.users[otherUid];
-    if (!otherUser || otherUser.isBanned) {
+    if (!otherUser) {
+      res.status(403).json({ error: 'Cannot send messages to a deleted account.' });
+      return;
+    }
+    if (otherUser.isBanned) {
       res.status(403).json({ error: 'Recipient account is unavailable.' });
       return;
     }
@@ -1729,7 +1749,95 @@ export function createApiRouter(): Router {
 
     await persistDb();
     emitToUsers(chat.participants, 'chat:message', { chatId, message: msg, chat });
+
+    // Dispatch to BotMother or custom bot if recipient is a bot
+    if (otherUid === CB_BOTMOTHER_UID) {
+      await handleBotMotherMessage(req.user!, msg, { emitToUser, emitToUsers });
+    } else if (otherUser.isBot && !otherUser.isNonRepliable) {
+      enqueueBotUpdate(
+        otherUid,
+        buildBotMessageUpdate({
+          message: msg,
+          sender: req.user!,
+          chatType: 'private',
+          chatId,
+        })
+      );
+      await persistDb();
+    }
+
     res.status(201).json({ message: msg, chat });
+  });
+
+  // Inline Keyboard callback query endpoint for private bot chats
+  router.post('/chats/:chatId/messages/:messageId/callback', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    const data = String(req.body?.data || '').trim().slice(0, 128);
+    if (!data) {
+      res.status(400).json({ error: 'Callback data is required.' });
+      return;
+    }
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const msg = (db.messages[chatId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const botUid = msg.senderId;
+    const botUser = db.users[botUid];
+    if (!botUser || !botUser.isBot) {
+      res.status(400).json({ error: 'Callback buttons are only supported on bot messages.' });
+      return;
+    }
+
+    if (botUid === CB_BOTMOTHER_UID) {
+      const answer = await handleBotMotherCallback(req.user!, chatId, messageId, data, { emitToUser, emitToUsers });
+      res.json({ ok: true, answer });
+      return;
+    }
+
+    const callbackId = generateId('cbq');
+    registerCallbackOrigin(callbackId, uid, botUid);
+    enqueueBotUpdate(botUid, {
+      callback_query: {
+        id: callbackId,
+        from: {
+          id: req.user!.userId || uid,
+          is_bot: Boolean(req.user!.isBot),
+          first_name: req.user!.displayName,
+          username: req.user!.username,
+        },
+        message: {
+          message_id: msg.messageId,
+          date: Math.floor(msg.createdAt / 1000),
+          text: msg.text,
+          chat: { id: chatId, type: 'private' },
+        },
+        data,
+      },
+    });
+    await persistDb();
+    res.json({ ok: true, callback_query_id: callbackId });
+  });
+
+  // Dismiss one_time_keyboard for a private bot chat
+  router.post('/chats/:chatId/keyboard/dismiss', requireAuth(false), async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const chatId = String(req.params.chatId || '');
+    const chat = db.chats[chatId];
+    if (!chat || !chat.participants.includes(uid)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    chat.activeReplyKeyboard = null;
+    await persistDb();
+    res.json({ ok: true });
   });
 
   router.patch('/chats/:chatId/messages/:messageId', requireVerified, async (req: AuthenticatedRequest, res) => {
@@ -1789,17 +1897,23 @@ export function createApiRouter(): Router {
         res.status(403).json({ error: 'You can only delete your own messages for everyone.' });
         return;
       }
-      msg.deletedAt = Date.now();
-      msg.text = 'This message was deleted.';
-      msg.imageURL = '';
-      if (chat.pinnedMessageId === msg.messageId) chat.pinnedMessageId = null;
-      if (list[list.length - 1]?.messageId === msg.messageId) {
-        chat.lastMessage = 'This message was deleted.';
-        chat.lastMessageType = 'text';
-      }
+      db.messages[chatId] = list.filter((m) => m.messageId !== messageId);
+      if (chat.pinnedMessageId === messageId) chat.pinnedMessageId = null;
+      const remaining = db.messages[chatId] || [];
+      const latest = remaining[remaining.length - 1];
+      chat.lastMessage = latest
+        ? latest.type === 'image'
+          ? latest.text
+            ? `Photo: ${latest.text}`
+            : 'Photo'
+          : latest.text.slice(0, 120)
+        : '';
+      chat.lastMessageType = latest ? latest.type : 'none';
+      chat.lastMessageSenderId = latest ? latest.senderId : null;
+      chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
       await persistDb();
-      emitToUsers(chat.participants, 'chat:message:update', { chatId, message: msg });
-      res.json({ ok: true, message: msg });
+      emitToUsers(chat.participants, 'chat:message:deleted', { chatId, messageId });
+      res.json({ ok: true, messageId });
     } else {
       if (!msg.deletedFor.includes(uid)) msg.deletedFor.push(uid);
       await persistDb();
@@ -1923,6 +2037,8 @@ export function createApiRouter(): Router {
       return;
     }
     const isBotChat = chat.participants.includes(CB_NOTIFICATIONS_BOT_UID);
+    const otherUid = chat.participants.find((p) => p !== uid);
+    const isOtherDeleted = Boolean(otherUid && !db.users[otherUid]);
     if (scope === 'both' && !isBotChat) {
       const participants = [...chat.participants];
       delete db.messages[chatId];
@@ -1930,6 +2046,14 @@ export function createApiRouter(): Router {
       await persistDb();
       emitToUsers(participants, 'chat:deleted', { chatId, scope: 'both' });
       res.json({ ok: true, scope: 'both' });
+      return;
+    }
+    if (isOtherDeleted) {
+      delete db.messages[chatId];
+      delete db.chats[chatId];
+      await persistDb();
+      emitToUser(uid, 'chat:deleted', { chatId, scope: 'me' });
+      res.json({ ok: true, scope: 'me' });
       return;
     }
     const now = Date.now();
@@ -1961,9 +2085,8 @@ export function createApiRouter(): Router {
     const uid = req.user!.uid;
     const myGroups: Group[] = [];
     for (const group of Object.values(db.groups)) {
-      if (group.isBanned && !req.user!.isOwner) continue;
       const members = db.groupMembers[group.groupId] || [];
-      if (members.some((m) => m.uid === uid)) {
+      if (members.some((m) => m.uid === uid) || group.ownerId === uid) {
         myGroups.push(decorateGroupForViewer(group, uid));
       }
     }
@@ -2113,8 +2236,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    if (group.isBanned && !req.user?.isOwner) {
-      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+    if (group.isBanned && group.ownerId !== req.user?.uid && !req.user?.isOwner) {
+      res.status(403).json({
+        error: "This group can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'group',
+        entityId: group.groupId,
+        entityName: group.name,
+      });
       return;
     }
     const members = db.groupMembers[group.groupId] || [];
@@ -2134,8 +2263,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    if (group.isBanned && !req.user?.isOwner) {
-      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+    if (group.isBanned && group.ownerId !== req.user?.uid && !req.user?.isOwner) {
+      res.status(403).json({
+        error: "This group can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'group',
+        entityId: group.groupId,
+        entityName: group.name,
+      });
       return;
     }
     const members = db.groupMembers[groupId] || [];
@@ -2334,6 +2469,16 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
+    if (group.isBanned && group.ownerId !== uid && !req.user!.isOwner) {
+      res.status(403).json({
+        error: "This group can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'group',
+        entityId: group.groupId,
+        entityName: group.name,
+      });
+      return;
+    }
     const members = db.groupMembers[groupId] || [];
     const isMember = members.some((m) => m.uid === uid);
     if (group.isPrivate && !isMember && !req.user!.isOwner) {
@@ -2342,7 +2487,7 @@ export function createApiRouter(): Router {
     }
     const hydrated = members.map((m) => ({
       ...m,
-      user: db.users[m.uid] ? toPublicUser(db.users[m.uid], uid) : null,
+      user: db.users[m.uid] ? toPublicUser(db.users[m.uid], uid) : toDeletedPublicUser(m.uid),
     }));
     res.json({ members: hydrated });
   });
@@ -2369,7 +2514,13 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
-    if (!targetUser.privacyPrefs.allowGroupInvites && actor.role === 'member') {
+    if (targetUser.isBot) {
+      if (targetUser.uid === CB_BOTMOTHER_UID || targetUser.uid === CB_NOTIFICATIONS_BOT_UID) {
+        res.status(403).json({ error: `@${targetUser.username} cannot be added to groups.` });
+        return;
+      }
+    }
+    if (!targetUser.isBot && !targetUser.privacyPrefs.allowGroupInvites && actor.role === 'member') {
       res.status(403).json({ error: 'This user restricts group invitations.' });
       return;
     }
@@ -2466,6 +2617,10 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
+    if (group.isBanned) {
+      res.status(403).json({ error: 'Members cannot be removed from a banned group.' });
+      return;
+    }
     if (group.ownerId !== uid && !group.admins.includes(uid)) {
       res.status(403).json({ error: 'Only administrators can remove members.' });
       return;
@@ -2504,8 +2659,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    if (group.isBanned && !req.user!.isOwner) {
-      res.status(403).json({ error: 'This group has been suspended.', code: 'ENTITY_BANNED' });
+    if (group.isBanned && group.ownerId !== uid) {
+      res.status(403).json({
+        error: "This group can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'group',
+        entityId: group.groupId,
+        entityName: group.name,
+      });
       return;
     }
     const members = db.groupMembers[groupId] || [];
@@ -2520,13 +2681,14 @@ export function createApiRouter(): Router {
     const q = String(req.query.q || '').trim().toLowerCase();
 
     let all = (db.groupMessages[groupId] || []).filter((m) => {
+      if (m.deletedAt) return false;
       if (q && !m.text.toLowerCase().includes(q)) return false;
       return true;
     });
     if (before > 0) all = all.filter((m) => m.createdAt < before);
     const slice = all.slice(-limit).map((m) => ({
       ...m,
-      sender: db.users[m.senderId] ? toPublicUser(db.users[m.senderId], uid) : null,
+      sender: db.users[m.senderId] ? toPublicUser(db.users[m.senderId], uid) : toDeletedPublicUser(m.senderId),
     }));
 
     res.json({
@@ -2648,13 +2810,92 @@ export function createApiRouter(): Router {
 
     await persistDb();
     emitToUsers(memberUids, 'group:message', { groupId, message: hydrated, group });
+
+    // Dispatch group message to bot members
+    let dispatchedBotUpdate = false;
+    for (const m of members) {
+      if (m.uid === uid) continue;
+      const mUser = db.users[m.uid];
+      if (mUser?.isBot && !mUser.isBanned && shouldBotReceiveGroupMessage(m.uid, text)) {
+        enqueueBotUpdate(
+          m.uid,
+          buildBotMessageUpdate({
+            message: msg,
+            sender: req.user!,
+            chatType: 'group',
+            chatId: groupId,
+            chatTitle: group.name,
+            chatUsername: group.username,
+          })
+        );
+        dispatchedBotUpdate = true;
+      }
+    }
+    if (dispatchedBotUpdate) {
+      await persistDb();
+    }
+
     res.status(201).json({ message: hydrated, group });
+  });
+
+  // Inline Keyboard callback query endpoint for group bot messages
+  router.post('/groups/:groupId/messages/:messageId/callback', requireVerified, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const groupId = String(req.params.groupId || '');
+    const messageId = String(req.params.messageId || '');
+    const data = String(req.body?.data || '').trim().slice(0, 128);
+    if (!data) {
+      res.status(400).json({ error: 'Callback data is required.' });
+      return;
+    }
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(404).json({ error: 'Group not found or unavailable.' });
+      return;
+    }
+    const members = db.groupMembers[groupId] || [];
+    if (!members.some((m) => m.uid === uid)) {
+      res.status(403).json({ error: 'Only group members can interact with bot buttons.' });
+      return;
+    }
+    const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
+    if (!msg) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const botUser = db.users[msg.senderId];
+    if (!botUser || !botUser.isBot) {
+      res.status(400).json({ error: 'Callback buttons are only supported on bot messages.' });
+      return;
+    }
+    const callbackId = generateId('cbq');
+    registerCallbackOrigin(callbackId, uid, botUser.uid);
+    enqueueBotUpdate(botUser.uid, {
+      callback_query: {
+        id: callbackId,
+        from: {
+          id: req.user!.userId || uid,
+          is_bot: Boolean(req.user!.isBot),
+          first_name: req.user!.displayName,
+          username: req.user!.username,
+        },
+        message: {
+          message_id: msg.messageId,
+          date: Math.floor(msg.createdAt / 1000),
+          text: msg.text,
+          chat: { id: groupId, type: 'group', title: group.name, username: group.username },
+        },
+        data,
+      },
+    });
+    await persistDb();
+    res.json({ ok: true, callback_query_id: callbackId });
   });
 
   function syncGroupLastMessage(groupId: string): void {
     const group = db.groups[groupId];
     if (!group) return;
-    const msgs = db.groupMessages[groupId] || [];
+    const msgs = (db.groupMessages[groupId] || []).filter((m) => !m.deletedAt);
     const latest = msgs[msgs.length - 1];
     if (!latest) {
       group.lastMessage = 'No messages yet';
@@ -2662,9 +2903,7 @@ export function createApiRouter(): Router {
       return;
     }
     const senderName = db.users[latest.senderId]?.displayName || 'Member';
-    if (latest.deletedAt) {
-      group.lastMessage = `${senderName}: This message was deleted.`;
-    } else if (latest.type === 'system') {
+    if (latest.type === 'system') {
       group.lastMessage = latest.text.slice(0, 100);
     } else {
       group.lastMessage = `${senderName}: ${latest.type === 'image' ? 'Photo' : latest.text.slice(0, 80)}`;
@@ -2676,6 +2915,15 @@ export function createApiRouter(): Router {
     const groupId = String(req.params.groupId || '');
     const messageId = String(req.params.messageId || '');
     const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (group.isBanned) {
+      res.status(403).json({ error: 'Messages cannot be edited in a banned group.' });
+      return;
+    }
     const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId && !m.deletedAt);
     if (!msg) {
       res.status(404).json({ error: 'Message not found.' });
@@ -2694,7 +2942,10 @@ export function createApiRouter(): Router {
     msg.editedAt = Date.now();
     syncGroupLastMessage(groupId);
     await persistDb();
-    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
+    const hydrated = {
+      ...msg,
+      sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : toDeletedPublicUser(msg.senderId),
+    };
     const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
     emitToUsers(memberUids, 'group:message:update', { groupId, message: hydrated });
     res.json({ message: hydrated });
@@ -2709,6 +2960,10 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
+    if (group.isBanned) {
+      res.status(403).json({ error: 'Messages cannot be deleted in a banned group.' });
+      return;
+    }
     const msg = (db.groupMessages[groupId] || []).find((m) => m.messageId === messageId);
     if (!msg) {
       res.status(404).json({ error: 'Message not found.' });
@@ -2719,16 +2974,14 @@ export function createApiRouter(): Router {
       res.status(403).json({ error: 'Not authorized to delete this message.' });
       return;
     }
-    msg.deletedAt = Date.now();
-    msg.text = 'This message was deleted.';
-    msg.imageURL = '';
-    if (group.pinnedMessageId === msg.messageId) group.pinnedMessageId = null;
+    const list = db.groupMessages[groupId] || [];
+    db.groupMessages[groupId] = list.filter((m) => m.messageId !== messageId);
+    if (group.pinnedMessageId === messageId) group.pinnedMessageId = null;
     syncGroupLastMessage(groupId);
     await persistDb();
-    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
     const memberUids = (db.groupMembers[groupId] || []).map((m) => m.uid);
-    emitToUsers(memberUids, 'group:message:update', { groupId, message: hydrated });
-    res.json({ ok: true, message: hydrated });
+    emitToUsers(memberUids, 'group:message:deleted', { groupId, messageId });
+    res.json({ ok: true, messageId });
   });
 
   router.post('/groups/:groupId/messages/:messageId/react', requireVerified, async (req: AuthenticatedRequest, res) => {
@@ -2736,6 +2989,11 @@ export function createApiRouter(): Router {
     const messageId = String(req.params.messageId || '');
     const emoji = String(req.body?.emoji || '').trim();
     const uid = req.user!.uid;
+    const group = db.groups[groupId];
+    if (!group || group.isBanned) {
+      res.status(403).json({ error: 'Reactions are disabled in a banned group.' });
+      return;
+    }
     const members = db.groupMembers[groupId] || [];
     if (!members.some((m) => m.uid === uid)) {
       res.status(403).json({ error: 'Members only.' });
@@ -2759,7 +3017,10 @@ export function createApiRouter(): Router {
       msg.reactions[emoji] = [...(msg.reactions[emoji] || []), uid];
     }
     await persistDb();
-    const hydrated = { ...msg, sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : null };
+    const hydrated = {
+      ...msg,
+      sender: db.users[msg.senderId] ? toPublicUser(db.users[msg.senderId], uid) : toDeletedPublicUser(msg.senderId),
+    };
     emitToUsers(members.map((m) => m.uid), 'group:message:update', { groupId, message: hydrated });
     res.json({ message: hydrated });
   });
@@ -2770,6 +3031,10 @@ export function createApiRouter(): Router {
     const group = db.groups[groupId];
     if (!group || (group.ownerId !== uid && !group.admins.includes(uid))) {
       res.status(403).json({ error: 'Only group administrators can pin messages.' });
+      return;
+    }
+    if (group.isBanned) {
+      res.status(403).json({ error: 'Messages cannot be pinned in a banned group.' });
       return;
     }
     group.pinnedMessageId = req.body?.messageId ? String(req.body.messageId) : null;
@@ -2821,7 +3086,12 @@ export function createApiRouter(): Router {
     const uid = req.user?.uid;
     const isOwner = req.user?.isOwner;
     const list = Object.values(db.channels)
-      .filter((c) => !c.isBanned || isOwner)
+      .filter((c) => {
+        if (!c.isBanned || isOwner) return true;
+        if (!uid) return false;
+        const subs = db.channelSubscribers[c.channelId] || [];
+        return subs.includes(uid) || c.ownerId === uid || c.admins.includes(uid);
+      })
       .map((c) => decorateChannelForViewer(c, uid))
       .sort((a, b) => b.lastPostAt - a.lastPostAt);
     res.json({ channels: list });
@@ -2901,8 +3171,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
-    if (channel.isBanned && !req.user?.isOwner) {
-      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+    if (channel.isBanned && channel.ownerId !== req.user?.uid && !req.user?.isOwner) {
+      res.status(403).json({
+        error: "This channel can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'channel',
+        entityId: channel.channelId,
+        entityName: channel.name,
+      });
       return;
     }
     res.json({ channel: decorateChannelForViewer(channel, req.user?.uid) });
@@ -2915,8 +3191,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
-    if (channel.isBanned && !req.user?.isOwner) {
-      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+    if (channel.isBanned && channel.ownerId !== req.user?.uid && !req.user?.isOwner) {
+      res.status(403).json({
+        error: "This channel can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'channel',
+        entityId: channel.channelId,
+        entityName: channel.name,
+      });
       return;
     }
     res.json({ channel: decorateChannelForViewer(channel, req.user?.uid) });
@@ -2930,7 +3212,7 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
-    if (channel.ownerId !== uid && !channel.admins.includes(uid)) {
+    if (channel.ownerId !== uid && !channel.admins.includes(uid) && !req.user!.isOwner) {
       res.status(403).json({ error: 'Only channel administrators can update settings.' });
       return;
     }
@@ -2975,10 +3257,10 @@ export function createApiRouter(): Router {
       }
       channel.photoURL = clean;
     }
-    if ((channel.ownerId === uid || req.user!.isOwner) && req.body.isOfficial !== undefined) {
+    if (req.user!.isOwner && req.body.isOfficial !== undefined) {
       channel.isOfficial = Boolean(req.body.isOfficial);
     }
-    if ((channel.ownerId === uid || req.user!.isOwner) && req.body.isVerified !== undefined) {
+    if (req.user!.isOwner && req.body.isVerified !== undefined) {
       channel.isVerified = Boolean(req.body.isVerified);
     }
     channel.updatedAt = Date.now();
@@ -3068,6 +3350,7 @@ export function createApiRouter(): Router {
     }
     const subs = (db.channelSubscribers[channelId] || []).filter((id) => id !== uid);
     db.channelSubscribers[channelId] = subs;
+    channel.admins = channel.admins.filter((id) => id !== uid);
     channel.subscriberCount = subs.length;
     await persistDb();
     res.json({ channel: decorateChannelForViewer(channel, uid) });
@@ -3128,6 +3411,10 @@ export function createApiRouter(): Router {
       res.status(403).json({ error: 'Only the channel owner can add administrators.' });
       return;
     }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Administrators cannot be modified in a banned channel.' });
+      return;
+    }
     const username = String(req.body?.username || '').trim().toLowerCase();
     const targetUid = db.usernameRegistry[username];
     const target = targetUid ? db.users[targetUid] : undefined;
@@ -3157,6 +3444,10 @@ export function createApiRouter(): Router {
       res.status(403).json({ error: 'Only the channel owner can remove administrators.' });
       return;
     }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Administrators cannot be modified in a banned channel.' });
+      return;
+    }
     if (adminUid === channel.ownerId) {
       res.status(400).json({ error: 'Cannot remove channel owner.' });
       return;
@@ -3173,8 +3464,14 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
-    if (channel.isBanned && !req.user?.isOwner) {
-      res.status(403).json({ error: 'This channel has been suspended.', code: 'ENTITY_BANNED' });
+    if (channel.isBanned && channel.ownerId !== req.user?.uid) {
+      res.status(403).json({
+        error: "This channel can't be displayed because it violated ChatBoat's Terms of Service.",
+        code: 'ENTITY_BANNED',
+        entityType: 'channel',
+        entityId: channel.channelId,
+        entityName: channel.name,
+      });
       return;
     }
     const before = Number(req.query.before || 0);
@@ -3198,8 +3495,8 @@ export function createApiRouter(): Router {
   router.post('/channels/:channelId/posts/view', async (req: AuthenticatedRequest, res) => {
     const channelId = String(req.params.channelId || '');
     const channel = db.channels[channelId];
-    if (!channel || (channel.isBanned && !req.user?.isOwner)) {
-      res.status(404).json({ error: 'Channel not found.' });
+    if (!channel || channel.isBanned) {
+      res.json({ viewCounts: {} });
       return;
     }
     const postIds = Array.isArray(req.body?.postIds)
@@ -3330,6 +3627,10 @@ export function createApiRouter(): Router {
       res.status(403).json({ error: 'Only channel administrators can edit posts.' });
       return;
     }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Posts cannot be edited in a banned channel.' });
+      return;
+    }
     const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
     if (!post) {
       res.status(404).json({ error: 'Post not found.' });
@@ -3360,6 +3661,10 @@ export function createApiRouter(): Router {
       res.status(403).json({ error: 'Only channel administrators can delete posts.' });
       return;
     }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Posts cannot be deleted in a banned channel.' });
+      return;
+    }
     const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId);
     if (!post) {
       res.status(404).json({ error: 'Post not found.' });
@@ -3383,6 +3688,11 @@ export function createApiRouter(): Router {
     const postId = String(req.params.postId || '');
     const emoji = String(req.body?.emoji || '').trim();
     const uid = req.user!.uid;
+    const channel = db.channels[channelId];
+    if (!channel || channel.isBanned) {
+      res.status(403).json({ error: 'Reactions are disabled in a banned channel.' });
+      return;
+    }
     const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
     if (!post || !emoji || emoji.length > 12) {
       res.status(400).json({ error: 'Invalid post or emoji.' });
@@ -3411,7 +3721,7 @@ export function createApiRouter(): Router {
     const channelId = String(req.params.channelId || '');
     const postId = String(req.params.postId || '');
     const channel = db.channels[channelId];
-    if (!channel || (channel.isBanned && !req.user?.isOwner)) {
+    if (!channel || (channel.isBanned && channel.ownerId !== req.user?.uid && !req.user?.isOwner)) {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
@@ -3522,6 +3832,10 @@ export function createApiRouter(): Router {
       res.status(404).json({ error: 'Channel not found.' });
       return;
     }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Comments cannot be deleted in a banned channel.' });
+      return;
+    }
     const post = (db.channelPosts[channelId] || []).find((p) => p.postId === postId && !p.deletedAt);
     if (!post) {
       res.status(404).json({ error: 'Post not found.' });
@@ -3567,6 +3881,10 @@ export function createApiRouter(): Router {
     const channel = db.channels[channelId];
     if (!channel || (channel.ownerId !== uid && !channel.admins.includes(uid))) {
       res.status(403).json({ error: 'Only channel administrators can pin posts.' });
+      return;
+    }
+    if (channel.isBanned) {
+      res.status(403).json({ error: 'Posts cannot be pinned in a banned channel.' });
       return;
     }
     channel.pinnedPostId = req.body?.postId ? String(req.body.postId) : null;
@@ -3763,6 +4081,7 @@ export function createApiRouter(): Router {
         appUpdateSize: db.appUpdateSize || '',
         virtualNumbersCount,
         activeOtpsCount,
+        totalBots: users.filter((u) => u.isBot).length,
       },
     });
   });
@@ -4131,13 +4450,15 @@ export function createApiRouter(): Router {
       return;
     }
 
-    const { isBanned, isVerified, isOfficial, username, displayName, bio, photoURL } = req.body || {};
+    const { isBanned, isVerified, isOfficial, username, displayName, bio, photoURL, botDescription } = req.body || {};
     const changes: string[] = [];
 
-    if (!target.isBot && (displayName !== undefined || bio !== undefined || photoURL !== undefined)) {
+    if (!target.isBot && (displayName !== undefined || bio !== undefined || photoURL !== undefined || botDescription !== undefined)) {
       res.status(403).json({ error: 'Only official bot information can be edited from this endpoint.' });
       return;
     }
+
+    const botMeta = target.isBot ? db.bots?.[target.uid] : undefined;
 
     if (target.isBot) {
       if (displayName !== undefined) {
@@ -4155,7 +4476,19 @@ export function createApiRouter(): Router {
         const cleanBio = String(bio).trim().slice(0, 240);
         if (cleanBio !== target.bio) {
           target.bio = cleanBio;
+          if (botMeta) {
+            botMeta.about = cleanBio;
+            botMeta.updatedAt = Date.now();
+          }
           changes.push('updated bot bio');
+        }
+      }
+      if (botDescription !== undefined && botMeta) {
+        const cleanDesc = String(botDescription).trim().slice(0, 512);
+        if (cleanDesc !== botMeta.description) {
+          botMeta.description = cleanDesc;
+          botMeta.updatedAt = Date.now();
+          changes.push('updated bot welcome description');
         }
       }
       if (photoURL !== undefined) {
@@ -4175,6 +4508,10 @@ export function createApiRouter(): Router {
       const cleanUsername = String(username).trim().replace(/^@/, '');
       const lower = cleanUsername.toLowerCase();
       if (lower !== target.usernameLowercase) {
+        if (target.isBot) {
+          res.status(403).json({ error: 'Bot usernames cannot be changed once created.' });
+          return;
+        }
         if (!isValidOwnerUsername(cleanUsername)) {
           res.status(400).json({
             error: 'Username must be 4–32 characters using only letters, numbers, and underscores (_).',
@@ -4190,6 +4527,10 @@ export function createApiRouter(): Router {
         db.usernameRegistry[lower] = target.uid;
         target.username = lower;
         target.usernameLowercase = lower;
+        if (botMeta) {
+          botMeta.username = lower;
+          botMeta.updatedAt = Date.now();
+        }
         changes.push(`changed username @${prev} -> @${lower}`);
         if (!target.isBot && target.uid !== req.user!.uid) {
           sendOfficialMessage(
@@ -4202,7 +4543,7 @@ export function createApiRouter(): Router {
     }
 
     if (typeof isBanned === 'boolean' && isBanned !== target.isBanned) {
-      if (target.isBot) {
+      if (target.uid === CB_BOTMOTHER_UID || target.uid === CB_NOTIFICATIONS_BOT_UID) {
         res.status(400).json({ error: 'Official system bots cannot be banned.' });
         return;
       }
@@ -4272,6 +4613,103 @@ export function createApiRouter(): Router {
     res.json({ user: toPrivateUser(target), publicUser: toPublicUser(target, req.user!.uid) });
   });
 
+  // =========================================================================
+  // ADMIN BOTS MANAGEMENT
+  // =========================================================================
+
+  router.get('/admin/bots', requireOwner, (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = Object.values(db.users)
+      .filter((u) => u.isBot)
+      .filter((u) => {
+        if (!q) return true;
+        const botMeta = db.bots?.[u.uid];
+        const ownerUser = botMeta?.ownerUid ? db.users[botMeta.ownerUid] : undefined;
+        return (
+          u.usernameLowercase.includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          (u.userId && u.userId.includes(q)) ||
+          (ownerUser?.usernameLowercase?.includes(q) ?? false) ||
+          (ownerUser?.displayName?.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        const aSys = a.uid === CB_BOTMOTHER_UID || a.uid === CB_NOTIFICATIONS_BOT_UID ? 0 : 1;
+        const bSys = b.uid === CB_BOTMOTHER_UID || b.uid === CB_NOTIFICATIONS_BOT_UID ? 0 : 1;
+        if (aSys !== bSys) return aSys - bSys;
+        return b.createdAt - a.createdAt;
+      })
+      .map((u) => {
+        const botMeta = db.bots?.[u.uid];
+        const isSystemBot = u.uid === CB_BOTMOTHER_UID || u.uid === CB_NOTIFICATIONS_BOT_UID;
+        const ownerUser = botMeta?.ownerUid && botMeta.ownerUid !== 'system' ? db.users[botMeta.ownerUid] : undefined;
+        return {
+          ...toPrivateUser(u),
+          botId: botMeta?.botId || u.userId || '',
+          ownerUid: botMeta?.ownerUid || (isSystemBot ? 'system' : ''),
+          ownerUsername: isSystemBot ? 'system' : ownerUser?.username || '',
+          ownerDisplayName: isSystemBot ? 'ChatBoat System' : ownerUser?.displayName || 'Unknown Owner',
+          isSystemBot,
+          commandsCount: Array.isArray(botMeta?.commands) ? botMeta.commands.length : 0,
+          webhookActive: Boolean(botMeta?.webhookUrl),
+          webhookUrl: botMeta?.webhookUrl || '',
+          pendingUpdatesCount: Array.isArray(botMeta?.updates) ? botMeta.updates.length : 0,
+        };
+      });
+    res.json({ bots: list });
+  });
+
+  router.delete('/admin/bots/:botUid', requireOwner, async (req: AuthenticatedRequest, res) => {
+    const botUid = String(req.params.botUid || '');
+    if (botUid === CB_BOTMOTHER_UID || botUid === CB_NOTIFICATIONS_BOT_UID) {
+      res.status(400).json({ error: 'Official system bots cannot be deleted.' });
+      return;
+    }
+    const botUser = db.users[botUid];
+    const botMeta = db.bots?.[botUid];
+    if (!botUser || !botUser.isBot) {
+      res.status(404).json({ error: 'Bot not found.' });
+      return;
+    }
+
+    const label = `@${botUser.username}`;
+    const affectedUids = collectAffectedParticipantUids(botUid);
+    for (const chat of Object.values(db.chats || {})) {
+      if (chat.participants.includes(botUid)) {
+        chat.activeReplyKeyboard = null;
+      }
+    }
+    if (botMeta?.tokenHash) {
+      delete db.botTokenIndex[botMeta.tokenHash];
+    }
+    delete db.bots[botUid];
+    delete db.usernameRegistry[botUser.usernameLowercase];
+    if (botUser.userId) delete db.userIdRegistry[botUser.userId];
+    delete db.users[botUid];
+
+    for (const [ownerUid, sess] of Object.entries(db.botMotherSessions || {})) {
+      if (sess.targetBotUid === botUid) {
+        delete db.botMotherSessions[ownerUid];
+      }
+    }
+
+    recordAdminLog({
+      actorId: req.user!.uid,
+      actorUsername: req.user!.username,
+      action: 'BOT_DELETED',
+      targetType: 'user',
+      targetId: botUid,
+      targetLabel: label,
+      details: `permanently deleted bot ${label}`,
+    });
+
+    await persistDb();
+    if (affectedUids.length > 0) {
+      emitToUsers(affectedUids, 'user:updated', { user: toDeletedPublicUser(botUid) });
+    }
+    res.json({ deleted: true, botUid });
+  });
+
   router.get('/admin/groups', requireOwner, (req: AuthenticatedRequest, res) => {
     const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
     const list = Object.values(db.groups)
@@ -4298,6 +4736,7 @@ export function createApiRouter(): Router {
     }
     const { isBanned, isVerified, isOfficial } = req.body || {};
     const changes: string[] = [];
+    const justBanned = typeof isBanned === 'boolean' && isBanned && !group.isBanned;
 
     if (typeof isBanned === 'boolean' && isBanned !== group.isBanned) {
       group.isBanned = isBanned;
@@ -4315,11 +4754,20 @@ export function createApiRouter(): Router {
     if (changes.length > 0) {
       group.updatedAt = Date.now();
       const groupLabel = group.username ? `@${group.username}` : group.name;
-      sendOfficialMessage(
-        group.ownerId,
-        `Group Moderation: ${group.name}`,
-        `Platform administration updated ${groupLabel}: ${changes.join(', ')}.`
-      );
+      const publicGroupId = group.userId || group.groupId;
+      if (justBanned) {
+        sendOfficialMessage(
+          group.ownerId,
+          `Group Suspended: ${group.name}`,
+          `Your group ${groupLabel} (ID: ${publicGroupId}) has been banned because it violated ChatBoat's Terms of Service.\n\nIf you have any doubts about this ban or believe it was a mistake by the authority, please contact @support using this command:\n\`/appeal grp ${publicGroupId}\``
+        );
+      } else {
+        sendOfficialMessage(
+          group.ownerId,
+          `Group Moderation: ${group.name}`,
+          `Platform administration updated ${groupLabel}: ${changes.join(', ')}.`
+        );
+      }
       recordAdminLog({
         actorId: req.user!.uid,
         actorUsername: req.user!.username,
@@ -4330,6 +4778,24 @@ export function createApiRouter(): Router {
         details: changes.join(', '),
       });
       await persistDb();
+      const recipients = Array.from(
+        new Set([
+          ...(db.groupMembers[group.groupId] || []).map((m) => m.uid),
+          group.ownerId,
+          req.user!.uid,
+        ])
+      );
+      emitToUsers(recipients, 'group:updated', {
+        groupId: group.groupId,
+        name: group.name,
+        username: group.username,
+        description: group.description,
+        photoURL: group.photoURL,
+        isOfficial: group.isOfficial,
+        isVerified: group.isVerified,
+        isBanned: group.isBanned,
+        updatedAt: group.updatedAt,
+      });
     }
 
     res.json({ group });
@@ -4361,6 +4827,8 @@ export function createApiRouter(): Router {
     }
     const { isBanned, isVerified, isOfficial } = req.body || {};
     const changes: string[] = [];
+    const justBanned = typeof isBanned === 'boolean' && isBanned && !channel.isBanned;
+    const justUnbanned = typeof isBanned === 'boolean' && !isBanned && channel.isBanned;
 
     if (typeof isBanned === 'boolean' && isBanned !== channel.isBanned) {
       channel.isBanned = isBanned;
@@ -4377,11 +4845,29 @@ export function createApiRouter(): Router {
 
     if (changes.length > 0) {
       channel.updatedAt = Date.now();
-      sendOfficialMessage(
-        channel.ownerId,
-        `Channel Moderation: ${channel.name}`,
-        `Platform administration updated @${channel.username}: ${changes.join(', ')}.`
-      );
+      const publicChannelId = channel.userId || channel.channelId;
+      if (justBanned) {
+        sendOfficialMessage(
+          channel.ownerId,
+          `Channel Suspended: ${channel.name}`,
+          `Your channel @${channel.username} (ID: ${publicChannelId}) has been banned because it violated ChatBoat's Terms of Service.\n\nIf you have any doubts about this ban or believe it was a mistake by the authority, please contact @support using this command:\n\`/appeal cnl ${publicChannelId}\``
+        );
+      } else if (justUnbanned) {
+        const extraChanges = changes.filter((c) => c !== 'unbanned channel');
+        const extraNote =
+          extraChanges.length > 0 ? `\n\nAdditional updates: ${extraChanges.join(', ')}.` : '';
+        sendOfficialMessage(
+          channel.ownerId,
+          `Channel Restored: ${channel.name}`,
+          `\nGood news! Your channel @${channel.username} (ID: ${publicChannelId}) has been reviewed and is no longer banned.\n\nAccess has been fully restored for you, your admins, and all subscribers. You can now publish posts and manage your channel again as usual.\n\nThank you for your patience. Please continue following ChatBoat's Terms of Service.${extraNote}`
+        );
+      } else {
+        sendOfficialMessage(
+          channel.ownerId,
+          `Channel Moderation: ${channel.name}`,
+          `Platform administration updated @${channel.username}: ${changes.join(', ')}.`
+        );
+      }
       recordAdminLog({
         actorId: req.user!.uid,
         actorUsername: req.user!.username,
@@ -4392,6 +4878,20 @@ export function createApiRouter(): Router {
         details: changes.join(', '),
       });
       await persistDb();
+      const recipients = Array.from(
+        new Set([...(db.channelSubscribers[channel.channelId] || []), channel.ownerId, req.user!.uid])
+      );
+      emitToUsers(recipients, 'channel:updated', {
+        channelId: channel.channelId,
+        name: channel.name,
+        username: channel.username,
+        description: channel.description,
+        photoURL: channel.photoURL,
+        isOfficial: channel.isOfficial,
+        isVerified: channel.isVerified,
+        isBanned: channel.isBanned,
+        updatedAt: channel.updatedAt,
+      });
     }
 
     res.json({ channel });
@@ -4882,6 +5382,38 @@ export function createApiRouter(): Router {
     emitToUsers(recipients, 'story:updated', { authorId: story.authorId, storyId, deleted: true });
 
     res.json({ deleted: true, storyId });
+  });
+
+  // =========================================================================
+  // PUBLIC BOT DEEP-LINK & BOT API SPEC ENDPOINTS
+  // =========================================================================
+
+  router.get('/bot-link/:username', (req, res) => {
+    const lower = String(req.params.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const botUid = db.usernameRegistry[lower];
+    const botUser = botUid ? db.users[botUid] : undefined;
+    if (!botUser || !botUser.isBot || botUser.isBanned) {
+      res.status(404).json({ error: 'Bot not found.' });
+      return;
+    }
+    const botMeta = db.bots?.[botUid];
+    const startParam = typeof req.query.start === 'string' ? req.query.start.trim().slice(0, 64) : '';
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+    const origin = `${proto}://${host}`;
+    res.json({
+      bot: toPublicUser(botUser),
+      startParam,
+      deepLink: `${origin}/b/${botUser.username}${startParam ? `?start=${encodeURIComponent(startParam)}` : ''}`,
+      commands: botMeta?.commands || [],
+      description: botMeta?.description || botUser.bio || '',
+    });
+  });
+
+  router.get('/docs/bots', (req, res) => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+    res.json(getPublicBotApiSpec(`${proto}://${host}`));
   });
 
   return router;

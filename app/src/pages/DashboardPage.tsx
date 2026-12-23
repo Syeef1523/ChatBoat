@@ -18,6 +18,11 @@ interface ShellContext {
   listLoading: boolean;
   searchOpen?: boolean;
   setSearchOpen?: (open: boolean) => void;
+  openBannedModal?: (payload: {
+    entityType: 'channel' | 'group';
+    entityId: string;
+    entityName?: string;
+  }) => void;
 }
 
 export function DashboardPage() {
@@ -77,14 +82,15 @@ export function DashboardPage() {
           kind: 'chat' as const,
           id: c.chatId,
           to: `/chats/${c.chatId}`,
-          title: c.otherUser?.displayName || 'User',
-          subtitle: c.lastMessage || `@${c.otherUser?.username}`,
+          title: c.otherUser?.isDeleted ? 'Deleted User' : (c.otherUser?.displayName || 'Deleted User'),
+          subtitle: c.lastMessage || (c.otherUser?.isDeleted ? 'Deleted account' : `@${c.otherUser?.username}`),
           avatar: c.otherUser?.photoURL || '',
           ts: c.lastMessageAt,
           unread: item.unread,
-          isOnline: c.otherUser?.isOnline,
-          isOfficial: c.otherUser?.isOfficial,
-          isVerified: c.otherUser?.isVerified,
+          isDeleted: Boolean(c.otherUser?.isDeleted),
+          isOnline: c.otherUser?.isDeleted ? false : c.otherUser?.isOnline,
+          isOfficial: !c.otherUser?.isDeleted && c.otherUser?.isOfficial,
+          isVerified: !c.otherUser?.isDeleted && c.otherUser?.isVerified,
           storyCount: c.otherUser?.storyCount,
           hasUnviewedStories: c.otherUser?.hasUnviewedStories,
           pinned: item.pinned,
@@ -98,13 +104,15 @@ export function DashboardPage() {
           id: g.groupId,
           to: `/groups/${g.groupId}`,
           title: g.name,
-          subtitle: `Group · ${g.lastMessage}`,
+          subtitle: g.isBanned ? 'Group · Restricted' : `Group · ${g.lastMessage}`,
           avatar: g.photoURL,
           ts: g.lastMessageAt,
           unread: 0,
           isOfficial: g.isOfficial,
           isVerified: g.isVerified,
           muted: g.isMuted,
+          isBanned: Boolean(g.isBanned),
+          ownerId: g.ownerId,
         };
       }
       const ch = item.data;
@@ -113,12 +121,14 @@ export function DashboardPage() {
         id: ch.channelId,
         to: `/channels/${ch.channelId}`,
         title: ch.name,
-        subtitle: `Channel · ${ch.lastPostText}`,
+        subtitle: ch.isBanned ? 'Channel · Restricted' : `Channel · ${ch.lastPostText}`,
         avatar: ch.photoURL,
         ts: ch.lastPostAt,
         unread: 0,
         isOfficial: ch.isOfficial,
         isVerified: ch.isVerified,
+        isBanned: Boolean(ch.isBanned),
+        ownerId: ch.ownerId,
       };
     });
   }, [chats, groups, channels, mobileFilter, categories, user?.uid]);
@@ -250,16 +260,34 @@ export function DashboardPage() {
                   </button>
                 </div>
               ) : (
-            mobileItems.map((item) => (
+            mobileItems.map((item) => {
+              const isBannedEntity = 'isBanned' in item && Boolean(item.isBanned);
+              const blockedForViewer =
+                isBannedEntity &&
+                (item.kind === 'group' || item.kind === 'channel') &&
+                'ownerId' in item &&
+                item.ownerId !== user?.uid;
+              return (
               <Link
                 key={item.id}
                 to={item.to}
+                onClick={(e) => {
+                  if (blockedForViewer && (item.kind === 'group' || item.kind === 'channel')) {
+                    e.preventDefault();
+                    context?.openBannedModal?.({
+                      entityType: item.kind,
+                      entityId: item.id,
+                      entityName: item.title,
+                    });
+                  }
+                }}
                 className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
               >
                 <Avatar
                   src={item.avatar}
                   name={item.title}
                   size="md"
+                  isDeleted={'isDeleted' in item && Boolean(item.isDeleted)}
                   isOnline={item.isOnline}
                   storyCount={'storyCount' in item ? item.storyCount : 0}
                   hasUnviewedStories={'hasUnviewedStories' in item ? item.hasUnviewedStories : true}
@@ -270,6 +298,7 @@ export function DashboardPage() {
                       name={item.title}
                       isOfficial={item.isOfficial}
                       isVerified={item.isVerified}
+                      isBanned={isBannedEntity}
                       badgeSize={14}
                       nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                     />
@@ -291,7 +320,8 @@ export function DashboardPage() {
                   </div>
                 </div>
               </Link>
-            ))
+              );
+            })
           )}
         </div>
           </>

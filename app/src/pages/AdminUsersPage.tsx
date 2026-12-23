@@ -24,8 +24,8 @@ export function AdminUsersPage() {
   // Owner-only Bot Info Edit Modal
   const [editingBot, setEditingBot] = useState<UserPrivate | null>(null);
   const [botDisplayName, setBotDisplayName] = useState('');
-  const [botUsername, setBotUsername] = useState('');
   const [botBio, setBotBio] = useState('');
+  const [botDescription, setBotDescription] = useState('');
   const [botPhotoURL, setBotPhotoURL] = useState('');
   const [botPhotoPct, setBotPhotoPct] = useState<number | null>(null);
   const [savingBot, setSavingBot] = useState(false);
@@ -60,6 +60,7 @@ export function AdminUsersPage() {
       username?: string;
       displayName?: string;
       bio?: string;
+      botDescription?: string;
       photoURL?: string;
     }
   ) => {
@@ -82,8 +83,8 @@ export function AdminUsersPage() {
   const openBotEditor = (bot: UserPrivate) => {
     setEditingBot(bot);
     setBotDisplayName(bot.displayName);
-    setBotUsername(bot.username);
     setBotBio(bot.bio || '');
+    setBotDescription(bot.botDescription || '');
     setBotPhotoURL(bot.photoURL || '');
   };
 
@@ -107,8 +108,8 @@ export function AdminUsersPage() {
     try {
       const updated = await mutateUser(editingBot.uid, {
         displayName: botDisplayName.trim(),
-        username: botUsername.trim().replace(/^@/, ''),
         bio: botBio,
+        botDescription: editingBot.isNonRepliable ? undefined : botDescription,
         photoURL: botPhotoURL,
       });
       if (updated) {
@@ -168,7 +169,7 @@ export function AdminUsersPage() {
                           nameClassName="font-semibold text-sm text-slate-900 dark:text-white"
                         />
                       </Link>
-                      {editingUid === u.uid ? (
+                      {!u.isBot && editingUid === u.uid ? (
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -202,17 +203,19 @@ export function AdminUsersPage() {
                       ) : (
                         <div className="flex items-center gap-1.5">
                           <p className="text-xs font-mono text-sky-600 dark:text-sky-400 truncate">@{u.username}</p>
-                          <button
-                            type="button"
-                            title="Set username (letters, numbers, _)"
-                            onClick={() => {
-                              setEditingUid(u.uid);
-                              setEditingUsername(u.username);
-                            }}
-                            className="text-slate-400 hover:text-sky-600 shrink-0"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          {!u.isBot && (
+                            <button
+                              type="button"
+                              title="Set username (letters, numbers, _)"
+                              onClick={() => {
+                                setEditingUid(u.uid);
+                                setEditingUsername(u.username);
+                              }}
+                              className="text-slate-400 hover:text-sky-600 shrink-0"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -335,7 +338,7 @@ export function AdminUsersPage() {
                               nameClassName="font-semibold text-slate-900 dark:text-white"
                             />
                           </Link>
-                          {editingUid === u.uid ? (
+                          {!u.isBot && editingUid === u.uid ? (
                             <form
                               onSubmit={(e) => {
                                 e.preventDefault();
@@ -373,17 +376,19 @@ export function AdminUsersPage() {
                           ) : (
                             <div className="flex items-center gap-1.5">
                               <p className="text-xs font-mono text-sky-600 dark:text-sky-400">@{u.username}</p>
-                              <button
-                                type="button"
-                                title="Set username (letters, numbers, _)"
-                                onClick={() => {
-                                  setEditingUid(u.uid);
-                                  setEditingUsername(u.username);
-                                }}
-                                className="text-slate-400 hover:text-sky-600"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              {!u.isBot && (
+                                <button
+                                  type="button"
+                                  title="Set username (letters, numbers, _)"
+                                  onClick={() => {
+                                    setEditingUid(u.uid);
+                                    setEditingUsername(u.username);
+                                  }}
+                                  className="text-slate-400 hover:text-sky-600"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -542,19 +547,6 @@ export function AdminUsersPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Bot Username (4–32 chars: A–Z, 0–9, _)</label>
-                <input
-                  type="text"
-                  required
-                  minLength={4}
-                  maxLength={32}
-                  value={botUsername}
-                  onChange={(e) => setBotUsername(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
-                />
-              </div>
-
-              <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1">Bot Bio</label>
                 <textarea
                   rows={3}
@@ -564,6 +556,22 @@ export function AdminUsersPage() {
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                 />
               </div>
+
+              {!editingBot.isNonRepliable && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Welcome Description (&ldquo;What can this bot do?&rdquo;)
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={512}
+                    value={botDescription}
+                    onChange={(e) => setBotDescription(e.target.value)}
+                    placeholder="Shown before starting a chat with this bot"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button

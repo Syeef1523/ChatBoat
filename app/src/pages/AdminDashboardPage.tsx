@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { ArrowUpCircle, ClipboardList, Download, Flag, KeyRound, Lock, Phone, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
+import { ArrowUpCircle, Bot, ClipboardList, Download, Flag, KeyRound, Lock, Phone, Radio, ShieldAlert, Smartphone, UserCog, Users, UserPlus, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch } from '../lib/api';
@@ -10,6 +10,7 @@ export function AdminNav() {
   const links = [
     { to: '/admin', label: 'Overview', end: true, icon: <ShieldAlert className="w-4 h-4" /> },
     { to: '/admin/users', label: 'Users', end: false, icon: <UserCog className="w-4 h-4" /> },
+    { to: '/admin/bots', label: 'Bots', end: false, icon: <Bot className="w-4 h-4" /> },
     { to: '/admin/numbers', label: '+888 & OTPs', end: false, icon: <Phone className="w-4 h-4" /> },
     { to: '/admin/groups', label: 'Groups', end: false, icon: <Users className="w-4 h-4" /> },
     { to: '/admin/channels', label: 'Channels', end: false, icon: <Radio className="w-4 h-4" /> },
@@ -208,6 +209,7 @@ export function AdminDashboardPage() {
               {[
                 ['Registered Users', stats.totalUsers],
                 ['Active Verified Users', stats.activeUsers],
+                ['Total Bots', stats.totalBots ?? 0],
                 ['Total Groups', stats.totalGroups],
                 ['Public Channels', stats.totalChannels],
                 ['Total Messages & Posts', stats.totalMessages],

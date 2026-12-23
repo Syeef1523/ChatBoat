@@ -9,13 +9,6 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        express: path.resolve(__dirname, 'src/lib/shims/express.ts'),
-        multer: path.resolve(__dirname, 'src/lib/shims/multer.ts'),
-        ws: path.resolve(__dirname, 'src/lib/shims/ws.ts'),
-        'node:fs': path.resolve(__dirname, 'src/lib/shims/nodeFs.ts'),
-        'node:os': path.resolve(__dirname, 'src/lib/shims/nodeOs.ts'),
-        'node:path': path.resolve(__dirname, 'src/lib/shims/nodePath.ts'),
-        'node:crypto': path.resolve(__dirname, 'src/lib/shims/nodeCrypto.ts'),
       },
     },
     server: {

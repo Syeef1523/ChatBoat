@@ -5,10 +5,12 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createExpressApp } from './server/app.ts';
 import { setupWebSocketServer } from './server/ws.ts';
-import { hydrateDbFromRtdb } from './server/store.ts';
+import { ensureRtdbReady } from './server/store.ts';
 
 async function startServer() {
-  await hydrateDbFromRtdb();
+  void ensureRtdbReady().catch((err) => {
+    console.error('Initial RTDB hydration warning:', err);
+  });
 
   const app = createExpressApp();
   const port = Number(process.env.PORT || 3000);

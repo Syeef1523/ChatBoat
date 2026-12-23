@@ -207,10 +207,36 @@ export function randomInt(min: number, max?: number): number {
   }
 }
 
+export function createHash(_algorithm: string) {
+  const chunks: Uint8Array[] = [];
+
+  const hashObj = {
+    update(data: string | Uint8Array) {
+      chunks.push(typeof data === 'string' ? textEncoder.encode(data) : new Uint8Array(data));
+      return hashObj;
+    },
+    digest(encoding?: string): string | BrowserBuffer {
+      let total = 0;
+      for (const c of chunks) total += c.length;
+      const input = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        input.set(c, off);
+        off += c.length;
+      }
+      const finalBuf = BrowserBuffer.from(sha256Bytes(input));
+      return encoding ? finalBuf.toString(encoding) : finalBuf;
+    },
+  };
+
+  return hashObj;
+}
+
 const cryptoShim = {
   randomBytes,
   randomInt,
   scryptSync,
+  createHash,
   createHmac,
   timingSafeEqual,
   createECDH,

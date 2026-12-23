@@ -24,14 +24,14 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { apiFetch, uploadImageWithProgress } from '../lib/api';
+import { ApiError, apiFetch, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Group, GroupMember } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
 import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
-import { ConfirmDialog, ReportModal } from '../components/Modals';
+import { BannedEntityModal, ConfirmDialog, ReportModal } from '../components/Modals';
 
 export function GroupInfoPage() {
   const { groupId, inviteCode, username } = useParams<{
@@ -68,10 +68,12 @@ export function GroupInfoPage() {
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
+  const [bannedModal, setBannedModal] = useState<{ entityId: string; entityName?: string } | null>(null);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
     setError('');
+    setBannedModal(null);
     try {
       let gRes: { group: Group };
       if (inviteCode) {
@@ -80,6 +82,11 @@ export function GroupInfoPage() {
         gRes = await apiFetch<{ group: Group }>(`/api/groups/by-username/${username}`);
       } else {
         gRes = await apiFetch<{ group: Group }>(`/api/groups/${groupId}`);
+      }
+      if (gRes.group.isBanned && gRes.group.ownerId !== user?.uid && !user?.isOwner) {
+        setGroup(null);
+        setBannedModal({ entityId: gRes.group.groupId, entityName: gRes.group.name });
+        return;
       }
       setGroup(gRes.group);
       setEditName(gRes.group.name);
@@ -97,6 +104,14 @@ export function GroupInfoPage() {
         setMembers([]);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+        setGroup(null);
+        setBannedModal({
+          entityId: String(err.details?.entityId || groupId || ''),
+          entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Group unavailable');
     } finally {
       setLoading(false);
@@ -309,6 +324,24 @@ export function GroupInfoPage() {
     );
   }
 
+  if (bannedModal) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+        <BannedEntityModal
+          open={true}
+          entityType="group"
+          entityId={bannedModal.entityId || groupId || ''}
+          entityName={bannedModal.entityName}
+          onLeft={() => {
+            outletCtx?.refreshSidebar?.();
+            navigate('/app');
+          }}
+          onClose={() => navigate('/app')}
+        />
+      </div>
+    );
+  }
+
   if (error || !group) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
@@ -321,8 +354,9 @@ export function GroupInfoPage() {
     );
   }
 
+  const isBannedEntity = Boolean(group.isBanned);
   const isOwner = group.ownerId === user?.uid;
-  const isAdmin = isOwner || group.myRole === 'admin';
+  const isAdmin = !isBannedEntity && (isOwner || group.myRole === 'admin');
   const shareLink = group.isPrivate
     ? buildShareUrl(`/groups/join/${group.inviteCode}`)
     : buildShareUrl(`/g/${group.username}`);
@@ -404,6 +438,7 @@ export function GroupInfoPage() {
                 name={group.name}
                 isOfficial={group.isOfficial}
                 isVerified={group.isVerified}
+                isBanned={Boolean(group.isBanned)}
                 badgeSize={19}
                 className="justify-center"
                 nameClassName="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white"
@@ -764,29 +799,51 @@ export function GroupInfoPage() {
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {members.map((m) => (
                 <div key={m.id} className="py-3 flex items-center justify-between gap-3">
-                  <Link to={`/u/${m.user?.username || m.uid}`} className="flex items-center gap-3 min-w-0">
-                    <Avatar
-                      src={m.user?.photoURL}
-                      name={m.user?.displayName || 'Member'}
-                      size="sm"
-                      isOnline={m.user?.isOnline}
-                      storyCount={m.user?.storyCount}
-                      hasUnviewedStories={m.user?.hasUnviewedStories}
-                    />
-                    <div className="min-w-0">
-                      <EntityName
-                        name={m.user?.displayName || m.uid}
-                        isOfficial={m.user?.isOfficial}
-                        isVerified={m.user?.isVerified}
-                        badgeSize={14}
-                        nameClassName="text-sm font-medium text-slate-900 dark:text-white"
+                  {m.user?.isDeleted ? (
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        src=""
+                        name="Deleted User"
+                        size="sm"
+                        isDeleted
                       />
-                      <p className="text-xs text-slate-500 font-mono">
-                        @{m.user?.username} · {m.role}
-                        {!m.canSendMessages ? ' · muted in group' : ''}
-                      </p>
+                      <div className="min-w-0">
+                        <EntityName
+                          name="Deleted User"
+                          badgeSize={14}
+                          nameClassName="text-sm font-medium text-slate-500 dark:text-slate-400"
+                        />
+                        <p className="text-xs text-slate-500 font-mono">
+                          {m.role}
+                          {!m.canSendMessages ? ' · muted in group' : ''}
+                        </p>
+                      </div>
                     </div>
-                  </Link>
+                  ) : (
+                    <Link to={`/u/${m.user?.username || m.uid}`} className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        src={m.user?.photoURL}
+                        name={m.user?.displayName || 'Member'}
+                        size="sm"
+                        isOnline={m.user?.isOnline}
+                        storyCount={m.user?.storyCount}
+                        hasUnviewedStories={m.user?.hasUnviewedStories}
+                      />
+                      <div className="min-w-0">
+                        <EntityName
+                          name={m.user?.displayName || m.uid}
+                          isOfficial={m.user?.isOfficial}
+                          isVerified={m.user?.isVerified}
+                          badgeSize={14}
+                          nameClassName="text-sm font-medium text-slate-900 dark:text-white"
+                        />
+                        <p className="text-xs text-slate-500 font-mono">
+                          @{m.user?.username} · {m.role}
+                          {!m.canSendMessages ? ' · muted in group' : ''}
+                        </p>
+                      </div>
+                    </Link>
+                  )}
 
                   {isAdmin && m.role !== 'owner' && (
                     <div className="flex items-center gap-1.5 shrink-0">

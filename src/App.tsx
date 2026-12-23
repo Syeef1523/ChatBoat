@@ -11,6 +11,7 @@ import { RegisterPage } from './pages/RegisterPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProfileSetupPage } from './pages/ProfileSetupPage';
 import { LandingPage } from './pages/LandingPage';
+import { BotDocsPage } from './pages/BotDocsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { PrivateChatPage } from './pages/PrivateChatPage';
 import { UserProfilePage } from './pages/UserProfilePage';
@@ -24,6 +25,7 @@ import { ChannelInfoPage } from './pages/ChannelInfoPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AdminUsersPage } from './pages/AdminUsersPage';
+import { AdminBotsPage } from './pages/AdminBotsPage';
 import { AdminNumbersPage } from './pages/AdminNumbersPage';
 import { AdminGroupsPage } from './pages/AdminGroupsPage';
 import { AdminChannelsPage } from './pages/AdminChannelsPage';
@@ -93,6 +95,8 @@ export default function App() {
             <Routes>
               {/* Public & Auth Pages */}
               <Route path="/" element={<LandingPage />} />
+              <Route path="/docs" element={<BotDocsPage />} />
+              <Route path="/docs/bots" element={<BotDocsPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route
@@ -109,6 +113,7 @@ export default function App() {
                 <Route path="/search" element={<SearchRouteElement />} />
                 <Route path="/u/:username" element={<UserProfilePage />} />
                 <Route path="/b/:username" element={<UserProfilePage />} />
+                <Route path="/bot/:username" element={<UserProfilePage />} />
                 <Route path="/users/:uid" element={<UserProfilePage />} />
                 <Route path="/c/:username" element={<ChannelPage />} />
                 <Route path="/c/:username/info" element={<ChannelInfoPage />} />
@@ -138,6 +143,7 @@ export default function App() {
                 {/* Owner Admin Console */}
                 <Route path="/admin" element={<AdminDashboardPage />} />
                 <Route path="/admin/users" element={<AdminUsersPage />} />
+                <Route path="/admin/bots" element={<AdminBotsPage />} />
                 <Route path="/admin/numbers" element={<AdminNumbersPage />} />
                 <Route path="/admin/groups" element={<AdminGroupsPage />} />
                 <Route path="/admin/channels" element={<AdminChannelsPage />} />

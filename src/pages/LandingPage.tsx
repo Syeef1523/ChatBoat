@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Download, Lock, MessageSquare, Moon, Radio, Sun, Users } from 'lucide-react';
+import { ArrowRight, Download, Lock, MessageSquare, Radio, Users } from 'lucide-react';
 import { ChatBoatLogo } from '../components/ChatBoatLogo';
 import { useAuth } from '../contexts/AuthContext';
-import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiFetch } from '../lib/api';
 
@@ -17,7 +16,6 @@ interface PublicStats {
 
 export function LandingPage() {
   const { user } = useAuth();
-  const { resolvedTheme, setTheme } = useTheme();
   const { showToast } = useToast();
   const [stats, setStats] = useState<PublicStats | null>(null);
 
@@ -40,19 +38,12 @@ export function LandingPage() {
           </Link>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <Link to="/search" className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0">
-              Explore
+            <Link to="/docs/bots" className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0">
+              Bot API Docs
             </Link>
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
-            <button
-              onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-              aria-label="Toggle light or dark theme"
-              className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
             <Link
               to={user ? '/app' : '/register'}
               className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
@@ -187,11 +178,8 @@ export function LandingPage() {
                 <span>Download APK</span>
               </button>
             )}
-            <Link to="/login" className="hover:text-slate-900 dark:hover:text-white">
-              Login
-            </Link>
-            <Link to="/register" className="hover:text-slate-900 dark:hover:text-white">
-              Register
+            <Link to="/docs/bots" className="hover:text-slate-900 dark:hover:text-white">
+              Bot API Docs
             </Link>
           </div>
         </div>

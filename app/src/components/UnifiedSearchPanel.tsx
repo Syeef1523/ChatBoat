@@ -195,18 +195,19 @@ export function UnifiedSearchPanel({
                     >
                       <Avatar
                         src={c.otherUser?.photoURL}
-                        name={c.otherUser?.displayName || 'User'}
+                        name={c.otherUser?.displayName || 'Deleted User'}
                         size="md"
-                        isOnline={Boolean(c.otherUser?.isOnline)}
+                        isDeleted={Boolean(c.otherUser?.isDeleted)}
+                        isOnline={Boolean(c.otherUser?.isOnline && !c.otherUser?.isDeleted)}
                         storyCount={c.otherUser?.storyCount}
                         hasUnviewedStories={c.otherUser?.hasUnviewedStories}
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <EntityName
-                            name={c.otherUser?.displayName || 'Unknown'}
-                            isOfficial={c.otherUser?.isOfficial}
-                            isVerified={c.otherUser?.isVerified}
+                            name={c.otherUser?.isDeleted ? 'Deleted User' : (c.otherUser?.displayName || 'Deleted User')}
+                            isOfficial={!c.otherUser?.isDeleted && c.otherUser?.isOfficial}
+                            isVerified={!c.otherUser?.isDeleted && c.otherUser?.isVerified}
                             badgeSize={14}
                             nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                           />
@@ -216,7 +217,7 @@ export function UnifiedSearchPanel({
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                            {c.lastMessage || `@${c.otherUser?.username}`}
+                            {c.lastMessage || (c.otherUser?.isDeleted ? 'Deleted account' : `@${c.otherUser?.username}`)}
                           </p>
                           <div className="flex items-center gap-1 shrink-0">
                             {item.muted && <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
@@ -248,6 +249,7 @@ export function UnifiedSearchPanel({
                             name={g.name}
                             isOfficial={g.isOfficial}
                             isVerified={g.isVerified}
+                            isBanned={Boolean(g.isBanned)}
                             badgeSize={14}
                             nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                           />
@@ -277,6 +279,7 @@ export function UnifiedSearchPanel({
                           name={ch.name}
                           isOfficial={ch.isOfficial}
                           isVerified={ch.isVerified}
+                          isBanned={Boolean(ch.isBanned)}
                           badgeSize={14}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                         />
@@ -374,6 +377,7 @@ export function UnifiedSearchPanel({
                           name={g.name}
                           isOfficial={g.isOfficial}
                           isVerified={g.isVerified}
+                          isBanned={Boolean(g.isBanned)}
                           badgeSize={14}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
@@ -406,6 +410,7 @@ export function UnifiedSearchPanel({
                           name={ch.name}
                           isOfficial={ch.isOfficial}
                           isVerified={ch.isVerified}
+                          isBanned={Boolean(ch.isBanned)}
                           badgeSize={14}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />

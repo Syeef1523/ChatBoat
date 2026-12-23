@@ -28,6 +28,7 @@ import { Avatar } from './Avatar';
 import { EntityName } from './EntityBadges';
 import { StoriesBar } from './StoriesUI';
 import { UnifiedSearchPanel } from './UnifiedSearchPanel';
+import { BannedEntityModal } from './Modals';
 
 export function AppShell() {
   const { user, wsConnected, logout, subscribeWs } = useAuth();
@@ -48,7 +49,19 @@ export function AppShell() {
     size: '',
     apkDownloadUrl: '',
   });
+  const [bannedModal, setBannedModal] = useState<{
+    entityType: 'channel' | 'group';
+    entityId: string;
+    entityName?: string;
+  } | null>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
+
+  const openBannedModal = useCallback(
+    (payload: { entityType: 'channel' | 'group'; entityId: string; entityName?: string }) => {
+      setBannedModal(payload);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!plusMenuOpen) return;
@@ -78,7 +91,7 @@ export function AppShell() {
       ]);
       setChats(cRes.chats);
       setGroups(gRes.groups);
-      setChannels(chRes.channels.filter((c) => c.isSubscribed));
+      setChannels(chRes.channels.filter((c) => c.isSubscribed || c.myRole === 'owner' || c.myRole === 'admin'));
     } catch {
       // handled silently in sidebar
     } finally {
@@ -129,9 +142,11 @@ export function AppShell() {
   useEffect(() => {
     const unsub1 = subscribeWs('chat:message', () => void loadSidebarData());
     const unsub1b = subscribeWs('chat:message:update', () => void loadSidebarData());
+    const unsub1c = subscribeWs('chat:message:deleted', () => void loadSidebarData());
     const unsub2 = subscribeWs('chat:read', () => void loadSidebarData());
     const unsub3 = subscribeWs('group:message', () => void loadSidebarData());
     const unsub3b = subscribeWs('group:message:update', () => void loadSidebarData());
+    const unsub3c = subscribeWs('group:message:deleted', () => void loadSidebarData());
     const unsub4 = subscribeWs('channel:post', () => void loadSidebarData());
     const unsub4b = subscribeWs('channel:post:update', () => void loadSidebarData());
     const unsub4c = subscribeWs('channel:post:delete', () => void loadSidebarData());
@@ -170,9 +185,11 @@ export function AppShell() {
     return () => {
       unsub1();
       unsub1b();
+      unsub1c();
       unsub2();
       unsub3();
       unsub3b();
+      unsub3c();
       unsub4();
       unsub4b();
       unsub4c();
@@ -651,18 +668,19 @@ export function AppShell() {
                       >
                         <Avatar
                           src={c.otherUser?.photoURL}
-                          name={c.otherUser?.displayName || 'User'}
+                          name={c.otherUser?.displayName || 'Deleted User'}
                           size="md"
-                          isOnline={Boolean(c.otherUser?.isOnline)}
+                          isDeleted={Boolean(c.otherUser?.isDeleted)}
+                          isOnline={Boolean(c.otherUser?.isOnline && !c.otherUser?.isDeleted)}
                           storyCount={c.otherUser?.storyCount}
                           hasUnviewedStories={c.otherUser?.hasUnviewedStories}
                         />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
                             <EntityName
-                              name={c.otherUser?.displayName || 'Unknown'}
-                              isOfficial={c.otherUser?.isOfficial}
-                              isVerified={c.otherUser?.isVerified}
+                              name={c.otherUser?.isDeleted ? 'Deleted User' : (c.otherUser?.displayName || 'Deleted User')}
+                              isOfficial={!c.otherUser?.isDeleted && c.otherUser?.isOfficial}
+                              isVerified={!c.otherUser?.isDeleted && c.otherUser?.isVerified}
                               badgeSize={14}
                               nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                             />
@@ -672,7 +690,7 @@ export function AppShell() {
                           </div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {c.lastMessage || `@${c.otherUser?.username}`}
+                              {c.lastMessage || (c.otherUser?.isDeleted ? 'Deleted account' : `@${c.otherUser?.username}`)}
                             </p>
                             <div className="flex items-center gap-1 shrink-0">
                               {item.muted && <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
@@ -692,10 +710,21 @@ export function AppShell() {
                   if (item.kind === 'group') {
                     const g = item.data;
                     const active = location.pathname.startsWith(`/groups/${g.groupId}`);
+                    const blockedForViewer = Boolean(g.isBanned && g.ownerId !== user.uid);
                     return (
                       <Link
                         key={g.groupId}
                         to={`/groups/${g.groupId}`}
+                        onClick={(e) => {
+                          if (blockedForViewer) {
+                            e.preventDefault();
+                            setBannedModal({
+                              entityType: 'group',
+                              entityId: g.groupId,
+                              entityName: g.name,
+                            });
+                          }
+                        }}
                         className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors ${
                           active
                             ? 'bg-sky-50 dark:bg-sky-950/60'
@@ -709,6 +738,7 @@ export function AppShell() {
                               name={g.name}
                               isOfficial={g.isOfficial}
                               isVerified={g.isVerified}
+                              isBanned={Boolean(g.isBanned)}
                               badgeSize={14}
                               nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                             />
@@ -718,7 +748,7 @@ export function AppShell() {
                           </div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              Group · {g.lastMessage}
+                              {g.isBanned ? 'Group · Restricted' : `Group · ${g.lastMessage}`}
                             </p>
                             {item.muted && <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                           </div>
@@ -731,10 +761,21 @@ export function AppShell() {
                   const active =
                     location.pathname === `/channels/${ch.channelId}` ||
                     location.pathname === `/c/${ch.username}`;
+                  const blockedForViewer = Boolean(ch.isBanned && ch.ownerId !== user.uid);
                   return (
                     <Link
                       key={ch.channelId}
                       to={`/channels/${ch.channelId}`}
+                      onClick={(e) => {
+                        if (blockedForViewer) {
+                          e.preventDefault();
+                          setBannedModal({
+                            entityType: 'channel',
+                            entityId: ch.channelId,
+                            entityName: ch.name,
+                          });
+                        }
+                      }}
                       className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors ${
                         active
                           ? 'bg-sky-50 dark:bg-sky-950/60'
@@ -748,6 +789,7 @@ export function AppShell() {
                             name={ch.name}
                             isOfficial={ch.isOfficial}
                             isVerified={ch.isVerified}
+                            isBanned={Boolean(ch.isBanned)}
                             badgeSize={14}
                             nameClassName="text-sm font-semibold text-slate-900 dark:text-slate-100"
                           />
@@ -756,7 +798,7 @@ export function AppShell() {
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
-                          Channel · {ch.lastPostText}
+                          {ch.isBanned ? 'Channel · Restricted' : `Channel · ${ch.lastPostText}`}
                         </p>
                       </div>
                     </Link>
@@ -771,7 +813,18 @@ export function AppShell() {
 
         {/* Main Center Viewport */}
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
-          <Outlet context={{ chats, groups, channels, listLoading, refreshSidebar: loadSidebarData, searchOpen, setSearchOpen }} />
+          <Outlet
+            context={{
+              chats,
+              groups,
+              channels,
+              listLoading,
+              refreshSidebar: loadSidebarData,
+              searchOpen,
+              setSearchOpen,
+              openBannedModal,
+            }}
+          />
         </main>
       </div>
 
@@ -936,6 +989,15 @@ export function AppShell() {
           </NavLink>
         </nav>
       )}
+
+      <BannedEntityModal
+        open={Boolean(bannedModal)}
+        entityType={bannedModal?.entityType || 'channel'}
+        entityId={bannedModal?.entityId || ''}
+        entityName={bannedModal?.entityName}
+        onLeft={() => void loadSidebarData()}
+        onClose={() => setBannedModal(null)}
+      />
     </div>
   );
 }

@@ -35,7 +35,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     { passive: false }
   );
 
-  // Block keyboard zoom and copy/cut/select-all shortcuts
+  const isEditableTarget = (target: EventTarget | null): boolean => {
+    if (!target || !(target instanceof Node)) return false;
+    const el = target.nodeType === Node.ELEMENT_NODE ? (target as HTMLElement) : target.parentElement;
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    return Boolean(el.closest('input, textarea, select, [contenteditable="true"], [contenteditable]'));
+  };
+
+  // Block keyboard zoom and copy/cut/select-all shortcuts outside editable fields
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey)) return;
     const key = e.key.toLowerCase();
@@ -43,34 +51,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       e.preventDefault();
       return;
     }
-    if (key === 'c' || key === 'x') {
+    if ((key === 'c' || key === 'x' || key === 'a') && !isEditableTarget(e.target)) {
       e.preventDefault();
-      return;
-    }
-    if (key === 'a') {
-      const target = e.target as HTMLElement | null;
-      const isEditable =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-      if (!isEditable) {
-        e.preventDefault();
-      }
     }
   });
 
-  // Block native text selection outside editable fields and block copying/context menus
+  // Block native text selection/copying/context menus only outside editable fields
   document.addEventListener('selectstart', (e: Event) => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-    ) {
-      return;
-    }
+    if (isEditableTarget(e.target)) return;
     e.preventDefault();
   });
-  document.addEventListener('copy', preventEvent);
-  document.addEventListener('cut', preventEvent);
+  document.addEventListener('copy', (e: Event) => {
+    if (isEditableTarget(e.target)) return;
+    e.preventDefault();
+  });
+  document.addEventListener('cut', (e: Event) => {
+    if (isEditableTarget(e.target)) return;
+    e.preventDefault();
+  });
   document.addEventListener('dragstart', preventEvent);
   document.addEventListener('contextmenu', preventEvent);
 }

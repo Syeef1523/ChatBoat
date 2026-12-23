@@ -98,6 +98,7 @@ export function AdminChannelsPage() {
                       name={ch.name}
                       isOfficial={ch.isOfficial}
                       isVerified={ch.isVerified}
+                      isBanned={Boolean(ch.isBanned)}
                       badgeSize={14}
                       nameClassName="font-semibold text-sm"
                     />
@@ -180,6 +181,7 @@ export function AdminChannelsPage() {
                             name={ch.name}
                             isOfficial={ch.isOfficial}
                             isVerified={ch.isVerified}
+                            isBanned={Boolean(ch.isBanned)}
                             badgeSize={14}
                             nameClassName="font-semibold"
                           />

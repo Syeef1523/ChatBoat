@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import {
   Archive,
   Ban,
@@ -28,7 +28,7 @@ import { ApiError, apiFetch, formatMessageTime, formatRelativeTime, getMessageGa
 import { copyTextToClipboard } from '../lib/share';
 import { formatTelegramDateLabel, isSameCalendarDay } from '../lib/chatUi';
 import { useLongPressSelection } from '../lib/useLongPress';
-import type { Chat, Message, StoryFeedGroup, StoryItem, UserPublic } from '../types/chatboat';
+import type { BotKeyboardButton, Chat, Message, StoryFeedGroup, StoryItem, UserPublic } from '../types/chatboat';
 import { Avatar, ResolvedImage } from '../components/Avatar';
 import { CameraCaptureModal } from '../components/CameraCaptureModal';
 import { EntityName } from '../components/EntityBadges';
@@ -43,6 +43,14 @@ import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../comp
 import { StoryComposerModal, StoryViewerModal } from '../components/StoriesUI';
 import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
+import {
+  BotCommandsPopover,
+  BotKeyboardToggleButton,
+  BotMenuComposerButton,
+  BotWelcomeCard,
+  InlineKeyboardView,
+  ReplyKeyboardPanel,
+} from '../components/BotUI';
 import {
   MessagePhotoGrid,
   StagedPhotosBar,
@@ -59,6 +67,7 @@ const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 export function PrivateChatPage() {
   const { chatId } = useParams<{ chatId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user, wsConnected, subscribeWs, sendTyping, sendWsRequest } = useAuth();
   const { showToast } = useToast();
@@ -93,11 +102,16 @@ export function PrivateChatPage() {
   // Owner-only Bot Info edit state
   const [editBotOpen, setEditBotOpen] = useState(false);
   const [botDisplayName, setBotDisplayName] = useState('');
-  const [botUsername, setBotUsername] = useState('');
   const [botBio, setBotBio] = useState('');
+  const [botDescription, setBotDescription] = useState('');
   const [botPhotoURL, setBotPhotoURL] = useState('');
   const [botPhotoPct, setBotPhotoPct] = useState<number | null>(null);
   const [savingBot, setSavingBot] = useState(false);
+
+  // Bot interactive UI state (commands menu, reply keyboard, callback alerts)
+  const [cmdMenuOpen, setCmdMenuOpen] = useState(false);
+  const [replyKeyboardOpen, setReplyKeyboardOpen] = useState(true);
+  const [callbackAlert, setCallbackAlert] = useState<string | null>(null);
 
   // Modals
   const [lightboxState, setLightboxState] = useState<{ images: string[]; index: number } | null>(null);
@@ -187,11 +201,11 @@ export function PrivateChatPage() {
         setChat(res.chat);
         if (res.chat.otherUser) {
           setBotDisplayName(res.chat.otherUser.displayName);
-          setBotUsername(res.chat.otherUser.username);
           setBotBio(res.chat.otherUser.bio || '');
+          setBotDescription(res.chat.otherUser.botDescription || '');
           setBotPhotoURL(res.chat.otherUser.photoURL || '');
         }
-        setMessages(res.messages);
+        setMessages(res.messages.filter((m) => !m.deletedAt));
         setHasMore(res.hasMore);
         setIsBlocked(res.isBlocked);
         setBlockedByMe(res.blockedByMe);
@@ -272,7 +286,17 @@ export function PrivateChatPage() {
     const unsubUpd = subscribeWs('chat:message:update', (payload) => {
       const data = payload as { chatId: string; message: Message };
       if (data.chatId !== chatId) return;
+      if (data.message.deletedAt) {
+        setMessages((prev) => prev.filter((m) => m.messageId !== data.message.messageId));
+        return;
+      }
       setMessages((prev) => prev.map((m) => (m.messageId === data.message.messageId ? data.message : m)));
+    });
+
+    const unsubMsgDeleted = subscribeWs('chat:message:deleted', (payload) => {
+      const data = payload as { chatId: string; messageId: string };
+      if (data.chatId !== chatId) return;
+      setMessages((prev) => prev.filter((m) => m.messageId !== data.messageId));
     });
 
     const unsubRead = subscribeWs('chat:read', (payload) => {
@@ -322,8 +346,8 @@ export function PrivateChatPage() {
       );
       if (chat?.otherUser?.uid === data.user.uid) {
         setBotDisplayName(data.user.displayName);
-        setBotUsername(data.user.username);
         setBotBio(data.user.bio || '');
+        setBotDescription(data.user.botDescription || '');
         setBotPhotoURL(data.user.photoURL || '');
       }
     });
@@ -335,9 +359,20 @@ export function PrivateChatPage() {
       }
     });
 
+    const unsubCallbackAnswer = subscribeWs('bot:callback_answer', (payload) => {
+      const data = payload as { text?: string; show_alert?: boolean };
+      if (!data?.text) return;
+      if (data.show_alert) {
+        setCallbackAlert(data.text);
+      } else {
+        showToast(data.text, 'info');
+      }
+    });
+
     return () => {
       unsubMsg();
       unsubUpd();
+      unsubMsgDeleted();
       unsubRead();
       unsubPin();
       unsubTyping();
@@ -345,6 +380,7 @@ export function PrivateChatPage() {
       unsubDeleted();
       unsubUserUpdated();
       unsubStoryUpdated();
+      unsubCallbackAnswer();
     };
   }, [chatId, chat?.otherUser?.uid, subscribeWs, user?.uid, navigate, showToast, outletCtx, loadChat, searchOpen, searchQuery]);
 
@@ -368,13 +404,14 @@ export function PrivateChatPage() {
         setBlockedByMe(res.blockedByMe);
         let sawNewIncoming = false;
         setMessages((prev) => {
+          const fresh = res.messages.filter((m) => !m.deletedAt);
           const prevIds = new Set(prev.map((m) => m.messageId));
-          sawNewIncoming = res.messages.some((m) => !prevIds.has(m.messageId) && m.senderId !== user?.uid);
-          if (prev.length <= res.messages.length) return res.messages;
-          const freshIds = new Set(res.messages.map((m) => m.messageId));
-          const minFreshTs = res.messages[0]?.createdAt ?? Infinity;
-          const older = prev.filter((m) => !freshIds.has(m.messageId) && m.createdAt < minFreshTs);
-          return [...older, ...res.messages];
+          sawNewIncoming = fresh.some((m) => !prevIds.has(m.messageId) && m.senderId !== user?.uid);
+          if (prev.length <= fresh.length) return fresh;
+          const freshIds = new Set(fresh.map((m) => m.messageId));
+          const minFreshTs = fresh[0]?.createdAt ?? Infinity;
+          const older = prev.filter((m) => !m.deletedAt && !freshIds.has(m.messageId) && m.createdAt < minFreshTs);
+          return [...older, ...fresh];
         });
         if (sawNewIncoming) {
           void apiFetch(`/api/chats/${chatId}/read`, { method: 'POST' });
@@ -415,15 +452,15 @@ export function PrivateChatPage() {
         method: 'PATCH',
         body: JSON.stringify({
           displayName: botDisplayName.trim(),
-          username: botUsername.trim().replace(/^@/, ''),
           bio: botBio,
+          botDescription: otherUser.isNonRepliable ? undefined : botDescription,
           photoURL: botPhotoURL,
         }),
       });
       setChat((prev) => (prev ? { ...prev, otherUser: res.publicUser } : prev));
       setBotDisplayName(res.publicUser.displayName);
-      setBotUsername(res.publicUser.username);
       setBotBio(res.publicUser.bio || '');
+      setBotDescription(res.publicUser.botDescription || '');
       setBotPhotoURL(res.publicUser.photoURL || '');
       setEditBotOpen(false);
       outletCtx?.refreshSidebar?.();
@@ -681,9 +718,7 @@ export function PrivateChatPage() {
     setActiveMsgMenu(null);
     try {
       await apiFetch(`/api/chats/${chatId}/messages/${messageId}?scope=${scope}`, { method: 'DELETE' });
-      if (scope === 'me') {
-        setMessages((prev) => prev.filter((m) => m.messageId !== messageId));
-      }
+      setMessages((prev) => prev.filter((m) => m.messageId !== messageId));
       outletCtx?.refreshSidebar?.();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete message', 'error');
@@ -699,9 +734,7 @@ export function PrivateChatPage() {
           apiFetch(`/api/chats/${chatId}/messages/${id}?scope=${scope}`, { method: 'DELETE' })
         )
       );
-      if (scope === 'me') {
-        setMessages((prev) => prev.filter((m) => !selectedMsgIds.includes(m.messageId)));
-      }
+      setMessages((prev) => prev.filter((m) => !selectedMsgIds.includes(m.messageId)));
       setSelectedMsgIds([]);
       setDeleteMsgsModal(null);
       outletCtx?.refreshSidebar?.();
@@ -767,10 +800,115 @@ export function PrivateChatPage() {
 
   const other = chat?.otherUser;
   const uid = user?.uid || '';
+  const isDeletedUser = Boolean(other?.isDeleted);
   const isMuted = Boolean(chat?.mutedBy[uid]);
   const isPinned = Boolean(chat?.pinnedBy[uid]);
   const isArchived = Boolean(chat?.archivedBy[uid]);
   const isNonRepliable = Boolean(other?.isNonRepliable);
+  const isRepliableBot = Boolean(other?.isBot && !other?.isNonRepliable && !isDeletedUser);
+  const botCommands = useMemo(() => (isRepliableBot ? other?.botCommands || [] : []), [isRepliableBot, other?.botCommands]);
+  const activeReplyKeyboard = isRepliableBot ? chat?.activeReplyKeyboard || null : null;
+  const startParam = (searchParams.get('start') || '').trim();
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => !m.deletedAt && m.text !== 'This message was deleted.'),
+    [messages]
+  );
+  const showBotStartScreen = isRepliableBot && !loading && (visibleMessages.length === 0 || Boolean(startParam));
+
+  useEffect(() => {
+    if (isDeletedUser) {
+      setReplyTo(null);
+      setEditingMsg(null);
+      setCmdMenuOpen(false);
+      clearStagedPhotos();
+    }
+  }, [isDeletedUser, clearStagedPhotos]);
+
+  // Automatically reveal reply keyboard when a bot sends a new one
+  useEffect(() => {
+    if (chat?.activeReplyKeyboard) {
+      setReplyKeyboardOpen(true);
+    }
+  }, [chat?.activeReplyKeyboard]);
+
+  const sendDirectBotText = useCallback(
+    async (rawText: string) => {
+      if (!chatId || !rawText.trim() || sending) return;
+      setSending(true);
+      setCmdMenuOpen(false);
+      try {
+        const res = await apiFetch<{ message: Message; chat?: Chat }>(`/api/chats/${chatId}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ type: 'text', text: rawText.trim(), replyToId: null }),
+        });
+        setMessages((prev) =>
+          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
+        );
+        if (res.chat) {
+          setChat((prev) => (prev ? { ...prev, ...res.chat, otherUser: prev.otherUser } : res.chat!));
+        }
+        setText('');
+        setReplyTo(null);
+        if (startParam) {
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.delete('start');
+          setSearchParams(nextParams, { replace: true });
+        }
+        outletCtx?.refreshSidebar?.();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to send message', 'error');
+      } finally {
+        setSending(false);
+      }
+    },
+    [chatId, sending, startParam, searchParams, setSearchParams, outletCtx, showToast]
+  );
+
+  const handleInlineCallback = useCallback(
+    async (messageId: string, data: string) => {
+      if (!chatId) return;
+      try {
+        const res = await apiFetch<{ ok: boolean; answer?: { text?: string; show_alert?: boolean } }>(
+          `/api/chats/${chatId}/messages/${messageId}/callback`,
+          { method: 'POST', body: JSON.stringify({ data }) }
+        );
+        if (res.answer?.text) {
+          if (res.answer.show_alert) {
+            setCallbackAlert(res.answer.text);
+          } else {
+            showToast(res.answer.text, 'info');
+          }
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Button action failed', 'error');
+      }
+    },
+    [chatId, showToast]
+  );
+
+  const handleReplyKeyboardPress = useCallback(
+    (btn: BotKeyboardButton) => {
+      if (btn.request_contact) {
+        const contactParts = [
+          user?.displayName || 'User',
+          user?.username ? `@${user.username}` : '',
+          user?.ownPhoneNumber || user?.phoneNumber || '',
+        ].filter(Boolean);
+        void sendDirectBotText(`Contact: ${contactParts.join(' · ')}`);
+      } else if (btn.request_location) {
+        showToast('Location sharing is not available in this browser — sending text label.', 'info');
+        void sendDirectBotText(btn.text);
+      } else {
+        void sendDirectBotText(btn.text);
+      }
+      if (activeReplyKeyboard?.one_time_keyboard && chatId) {
+        setReplyKeyboardOpen(false);
+        setChat((prev) => (prev ? { ...prev, activeReplyKeyboard: null } : prev));
+        void apiFetch(`/api/chats/${chatId}/keyboard/dismiss`, { method: 'POST' }).catch(() => {});
+      }
+    },
+    [user, sendDirectBotText, activeReplyKeyboard, chatId, showToast]
+  );
 
   const selectedMessages = useMemo(
     () => messages.filter((m) => selectedMsgIds.includes(m.messageId) && !m.deletedAt),
@@ -781,7 +919,8 @@ export function PrivateChatPage() {
     selectedMessages.length === 1 &&
     selectedMessages[0].senderId === uid &&
     selectedMessages[0].type === 'text' &&
-    !isNonRepliable;
+    !isNonRepliable &&
+    !isDeletedUser;
   const canCopySelected = selectedMessages.some((m) => Boolean(m.text));
   const canDeleteForEveryone =
     selectedMessages.length > 0 && selectedMessages.every((m) => m.senderId === uid || Boolean(user?.isOwner));
@@ -876,36 +1015,56 @@ export function PrivateChatPage() {
 
           <div className="min-w-0 max-w-[64vw] sm:max-w-md flex justify-center">
             {other ? (
-              <Link
-                to={`/u/${other.username}`}
-                className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
-              >
-                <EntityName
-                  name={other.displayName}
-                  isOfficial={other.isOfficial}
-                  isVerified={other.isVerified}
-                  badgeSize={14}
-                  className="justify-center"
-                  nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
-                />
-                <p
-                  className={`text-[11px] leading-tight truncate max-w-full ${
-                    !isNonRepliable && (typingUser || other.isOnline)
-                      ? 'font-medium text-[#007AFF] dark:text-[#0A84FF]'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
+              isDeletedUser ? (
+                <button
+                  type="button"
+                  onClick={() => setInfoOpen((v) => !v)}
+                  className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
                 >
-                  {isNonRepliable
-                    ? 'Official notification bot'
-                    : typingUser
-                      ? `${typingUser} is typing...`
-                      : other.isOnline
-                        ? 'online'
-                        : other.lastSeen
-                          ? `last seen ${formatRelativeTime(other.lastSeen)}`
-                          : `@${other.username}`}
-                </p>
-              </Link>
+                  <EntityName
+                    name="Deleted User"
+                    badgeSize={14}
+                    className="justify-center"
+                    nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
+                  />
+                  <p className="text-[11px] leading-tight truncate max-w-full text-slate-500 dark:text-slate-400">
+                    deleted account
+                  </p>
+                </button>
+              ) : (
+                <Link
+                  to={`/u/${other.username}`}
+                  className="min-w-0 max-w-full flex flex-col items-center text-center px-2 py-0.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors"
+                >
+                  <EntityName
+                    name={other.displayName}
+                    isOfficial={other.isOfficial}
+                    isVerified={other.isVerified}
+                    badgeSize={14}
+                    className="justify-center"
+                    nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
+                  />
+                  <p
+                    className={`text-[11px] leading-tight truncate max-w-full ${
+                      !isNonRepliable && !other.isBot && (typingUser || other.isOnline)
+                        ? 'font-medium text-[#007AFF] dark:text-[#0A84FF]'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {isNonRepliable
+                      ? 'Official notification bot'
+                      : other.isBot
+                        ? 'bot'
+                        : typingUser
+                          ? `${typingUser} is typing...`
+                          : other.isOnline
+                            ? 'online'
+                            : other.lastSeen
+                              ? `last seen ${formatRelativeTime(other.lastSeen)}`
+                              : `@${other.username}`}
+                  </p>
+                </Link>
+              )
             ) : (
               <div className="flex flex-col items-center gap-1">
                 <div className="h-3.5 w-28 rounded-full bg-slate-200 dark:bg-slate-800 animate-pulse" />
@@ -927,8 +1086,9 @@ export function PrivateChatPage() {
                   src={other.photoURL}
                   name={other.displayName}
                   size="sm"
-                  isOnline={other.isOnline}
-                  storyCount={other.storyCount}
+                  isDeleted={isDeletedUser}
+                  isOnline={!other.isBot && !isDeletedUser && other.isOnline}
+                  storyCount={isDeletedUser ? 0 : other.storyCount}
                   hasUnviewedStories={other.hasUnviewedStories}
                 />
               </button>
@@ -1022,16 +1182,30 @@ export function PrivateChatPage() {
                 </div>
               ))}
             </div>
-          ) : messages.length === 0 ? (
-            <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-              {isNonRepliable
-                ? 'Official system and security notifications from ChatBoat will appear here.'
-                : 'No messages yet. Say hello to start the conversation.'}
-            </div>
+          ) : visibleMessages.length === 0 ? (
+            isRepliableBot && other ? (
+              <BotWelcomeCard
+                displayName={other.displayName}
+                username={other.username}
+                photoURL={other.photoURL}
+                isVerified={other.isVerified}
+                isOfficial={other.isOfficial}
+                description={other.botDescription}
+                bio={other.bio}
+              />
+            ) : (
+              <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                {isDeletedUser
+                  ? 'This account has been deleted.'
+                  : isNonRepliable
+                    ? 'Official system and security notifications from ChatBoat will appear here.'
+                    : 'No messages yet. Say hello to start the conversation.'}
+              </div>
+            )
           ) : (
-            messages.map((msg, idx) => {
-              const prevMsg = idx > 0 ? messages[idx - 1] : null;
-              const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
+            visibleMessages.map((msg, idx, list) => {
+              const prevMsg = idx > 0 ? list[idx - 1] : null;
+              const nextMsg = idx < list.length - 1 ? list[idx + 1] : null;
               const showDateDivider = !prevMsg || !isSameCalendarDay(prevMsg.createdAt, msg.createdAt);
               const nextStartsNewDay = !nextMsg || !isSameCalendarDay(msg.createdAt, nextMsg.createdAt);
               const gapClass = showDateDivider
@@ -1071,7 +1245,7 @@ export function PrivateChatPage() {
                 <React.Fragment key={msg.messageId}>
                   {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(msg.createdAt)} />}
                   <SwipeToReplyRow
-                    disabled={Boolean(msg.deletedAt) || isSelectionMode || isNonRepliable}
+                    disabled={Boolean(msg.deletedAt) || isSelectionMode || isNonRepliable || isDeletedUser}
                     onReply={() => {
                       setEditingMsg(null);
                       setReplyTo(msg);
@@ -1120,14 +1294,14 @@ export function PrivateChatPage() {
                           {isSelected && <Check className="w-3 h-3" />}
                         </span>
                       )}
-                      <div className={`relative max-w-[82%] sm:max-w-[68%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                      <div className={`relative min-w-0 max-w-[82%] sm:max-w-[68%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                         <div
                           data-msg-bubble-id={msg.messageId}
-                          className={`relative w-fit max-w-full rounded-[18px] text-[14.5px] leading-[1.35] shadow-2xs transition-all duration-300 ${
+                          className={`relative min-w-0 w-fit max-w-full rounded-[18px] text-[14.5px] leading-[1.35] shadow-2xs transition-all duration-300 ${
                             hasPhotos
                               ? isPurePhotoBubble && !msg.forwardedFrom && !msg.replyTo
                                 ? 'p-0.5'
-                                : 'p-1'
+                                : 'p-1 min-w-[160px]'
                               : 'px-3 py-1.5'
                           } ${
                             isSelected ? 'ring-2 ring-sky-500 ' : isHighlighted ? 'ring-2 ring-sky-400 scale-[1.01] ' : ''
@@ -1156,7 +1330,7 @@ export function PrivateChatPage() {
                           )}
                           {msg.forwardedFrom && !msg.deletedAt && (
                             <p
-                              className={`text-[11px] mb-1 ${hasPhotos ? 'px-2 pt-1' : ''} ${
+                              className={`text-[11px] mb-1 ${hasPhotos ? 'w-0 min-w-full px-2 pt-1 truncate' : ''} ${
                                 isMine ? 'text-sky-100' : 'text-sky-600 dark:text-sky-400'
                               }`}
                             >
@@ -1172,7 +1346,7 @@ export function PrivateChatPage() {
                                   e.stopPropagation();
                                   void openUserStory(msg.replyTo!.senderId, msg.replyTo!.storyId);
                                 }}
-                                className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 transition-colors ${
+                                className={`${hasPhotos ? 'w-0 min-w-full' : 'w-full'} text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 transition-colors ${
                                   isMine
                                     ? 'bg-sky-700/60 hover:bg-sky-700/80 text-sky-50 border-sky-200/80'
                                     : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-600 dark:text-slate-300 border-sky-500'
@@ -1197,7 +1371,7 @@ export function PrivateChatPage() {
                                   e.stopPropagation();
                                   scrollToMessage(msg.replyTo!.messageId);
                                 }}
-                                className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 transition-colors ${
+                                className={`${hasPhotos ? 'w-0 min-w-full' : 'w-full'} text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 border-l-2 transition-colors ${
                                   isMine
                                     ? 'bg-sky-700/60 hover:bg-sky-700/80 text-sky-50 border-sky-200/80'
                                     : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-600 dark:text-slate-300 border-sky-500'
@@ -1225,7 +1399,7 @@ export function PrivateChatPage() {
                           {msg.text && (
                             <div
                               className={`flow-root ${
-                                hasPhotos ? 'px-2 py-1' : ''
+                                hasPhotos ? 'w-0 min-w-full px-2 py-1' : ''
                               }`}
                             >
                               <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -1234,6 +1408,12 @@ export function PrivateChatPage() {
                                 ) : (
                                   <MentionText
                                     text={msg.text}
+                                    isOutgoing={isMine}
+                                    onCommandClick={
+                                      !isNonRepliable && !blockedByMe && !isDeletedUser
+                                        ? (cmd) => void sendDirectBotText(cmd)
+                                        : undefined
+                                    }
                                     linkClassName={
                                       isMine
                                         ? 'font-semibold underline decoration-sky-200/80 underline-offset-2 hover:text-sky-100'
@@ -1275,7 +1455,7 @@ export function PrivateChatPage() {
                           ) : !msg.text ? (
                             <div
                               className={`mt-1 flex items-center justify-end gap-1 text-[10.5px] tabular-nums ${
-                                hasPhotos ? 'px-2 pb-1' : ''
+                                hasPhotos ? 'w-0 min-w-full px-2 pb-1' : ''
                               } ${isMine ? 'text-sky-100/85' : 'text-slate-400'}`}
                             >
                               {msg.editedAt && <span>edited</span>}
@@ -1290,6 +1470,15 @@ export function PrivateChatPage() {
                             </div>
                           ) : null}
                         </div>
+
+                        {/* Inline Keyboard Buttons (Telegram-style) */}
+                        {msg.replyMarkup && 'inline_keyboard' in msg.replyMarkup && !msg.deletedAt && (
+                          <InlineKeyboardView
+                            markup={msg.replyMarkup}
+                            isMine={isMine}
+                            onCallback={(data) => handleInlineCallback(msg.messageId, data)}
+                          />
+                        )}
 
                         {/* Reactions */}
                         {Object.keys(msg.reactions).length > 0 && (
@@ -1330,17 +1519,19 @@ export function PrivateChatPage() {
         </div>
 
         {/* Staged image preview / upload progress */}
-        <StagedPhotosBar
-          photos={stagedPhotos}
-          uploadProgress={uploadProgress}
-          errorText={uploadErr}
-          onAddFiles={(files) => stageImageFiles(files)}
-          onRemovePhoto={removeStagedPhoto}
-          onClearAll={clearStagedPhotos}
-        />
+        {!isDeletedUser && (
+          <StagedPhotosBar
+            photos={stagedPhotos}
+            uploadProgress={uploadProgress}
+            errorText={uploadErr}
+            onAddFiles={(files) => stageImageFiles(files)}
+            onRemovePhoto={removeStagedPhoto}
+            onClearAll={clearStagedPhotos}
+          />
+        )}
 
         {/* Reply / Edit Preview Bar */}
-        {(replyTo || editingMsg) && (
+        {!isDeletedUser && (replyTo || editingMsg) && (
           <IosReplyEditBanner
             title={
               editingMsg
@@ -1356,11 +1547,47 @@ export function PrivateChatPage() {
           />
         )}
 
+        {/* Bot Commands Popover (Menu button or typing '/') */}
+        {!isDeletedUser &&
+          isRepliableBot &&
+          botCommands.length > 0 &&
+          (cmdMenuOpen || (text.startsWith('/') && !text.includes(' ') && !text.includes('\n'))) && (
+            <BotCommandsPopover
+              commands={botCommands}
+              filterText={cmdMenuOpen ? '' : text}
+              botUsername={other?.username}
+              onSelectCommand={(cmd) => void sendDirectBotText(cmd)}
+              onClose={() => setCmdMenuOpen(false)}
+            />
+          )}
+
         {/* Composer */}
-        {isNonRepliable ? (
+        {isDeletedUser ? (
+          <div className="shrink-0 px-4 py-3 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setDeleteChatModal({ open: true, deleteForBoth: false, deleting: false })}
+              className="w-full h-[44px] rounded-2xl bg-red-600 hover:bg-red-700 text-white text-[15px] font-semibold tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Delete Chat</span>
+            </button>
+          </div>
+        ) : isNonRepliable ? (
           <div className="shrink-0 px-4 py-3.5 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <ShieldCheck className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF] shrink-0" />
             <span>CB Notifications is an official non-repliable bot. Replies are disabled.</span>
+          </div>
+        ) : showBotStartScreen ? (
+          <div className="shrink-0 px-4 py-3 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08]">
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void sendDirectBotText(startParam ? `/start ${startParam}` : '/start')}
+              className="w-full h-[44px] rounded-2xl bg-[#007AFF] hover:bg-[#0069DB] dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF] text-white text-[15px] font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {sending ? 'Starting...' : 'START'}
+            </button>
           </div>
         ) : isBlocked ? (
           <div className="p-4 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] text-center text-sm text-slate-500">
@@ -1376,26 +1603,79 @@ export function PrivateChatPage() {
             )}
           </div>
         ) : (
-          <IosMessageComposer
-            inputRef={composerInputRef}
-            value={text}
-            onChange={handleTypingChange}
-            onSubmit={handleSend}
-            onAttachFiles={(files) => stageImageFiles(files)}
-            onOpenCamera={() => setCameraOpen(true)}
-            placeholder={
-              editingMsg
-                ? 'Edit message'
-                : stagedPhotos.length > 0
-                  ? 'Add a caption...'
-                  : 'Message'
-            }
-            disabled={sending}
-            canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
-            isEditing={Boolean(editingMsg)}
-          />
+          <>
+            <IosMessageComposer
+              inputRef={composerInputRef}
+              value={text}
+              onChange={handleTypingChange}
+              onSubmit={handleSend}
+              onAttachFiles={(files) => stageImageFiles(files)}
+              onOpenCamera={() => setCameraOpen(true)}
+              placeholder={
+                editingMsg
+                  ? 'Edit message'
+                  : stagedPhotos.length > 0
+                    ? 'Add a caption...'
+                    : activeReplyKeyboard?.input_field_placeholder || 'Message'
+              }
+              disabled={sending}
+              canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
+              isEditing={Boolean(editingMsg)}
+              leftSlot={
+                isRepliableBot && (botCommands.length > 0 || activeReplyKeyboard) ? (
+                  <>
+                    {botCommands.length > 0 && (
+                      <BotMenuComposerButton
+                        active={cmdMenuOpen}
+                        onClick={() => setCmdMenuOpen((prev) => !prev)}
+                      />
+                    )}
+                    {activeReplyKeyboard && (
+                      <BotKeyboardToggleButton
+                        open={replyKeyboardOpen}
+                        onClick={() => setReplyKeyboardOpen((prev) => !prev)}
+                      />
+                    )}
+                  </>
+                ) : undefined
+              }
+            />
+            {activeReplyKeyboard && replyKeyboardOpen && (
+              <ReplyKeyboardPanel
+                markup={activeReplyKeyboard}
+                onPressButton={handleReplyKeyboardPress}
+                onDismiss={() => setReplyKeyboardOpen(false)}
+              />
+            )}
+          </>
         )}
       </div>
+
+      {/* Callback Query Alert Modal (answerCallbackQuery show_alert=true) */}
+      {callbackAlert && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setCallbackAlert(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[320px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 text-center"
+          >
+            <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
+              {callbackAlert}
+            </p>
+            <button
+              type="button"
+              onClick={() => setCallbackAlert(null)}
+              className="w-full py-2.5 rounded-xl bg-[#007AFF] hover:bg-[#0069DB] text-white text-sm font-semibold"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Right Info Panel (responsive slide-over on mobile, side column on md+) */}
       {infoOpen && other && (
@@ -1406,13 +1686,15 @@ export function PrivateChatPage() {
           />
           <aside className="fixed inset-y-0 right-0 z-40 w-80 max-w-full flex flex-col shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 p-5 overflow-y-auto shadow-2xl md:static md:z-auto md:shadow-none">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
-              <h3 className="text-sm font-semibold">{isNonRepliable ? 'Bot Info' : 'Contact Info'}</h3>
+              <h3 className="text-sm font-semibold">
+                {isDeletedUser ? 'Deleted Account' : isNonRepliable ? 'Bot Info' : 'Contact Info'}
+              </h3>
               <button onClick={() => setInfoOpen(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="py-6 text-center space-y-3 border-b border-slate-100 dark:border-slate-800">
-              {other.storyCount && other.storyCount > 0 ? (
+              {!isDeletedUser && other.storyCount && other.storyCount > 0 ? (
                 <button
                   type="button"
                   onClick={() => void openUserStory(other.uid)}
@@ -1423,7 +1705,7 @@ export function PrivateChatPage() {
                     src={other.photoURL}
                     name={other.displayName}
                     size="xl"
-                    isOnline={other.isOnline}
+                    isOnline={!other.isBot && other.isOnline}
                     storyCount={other.storyCount}
                     hasUnviewedStories={other.hasUnviewedStories}
                   />
@@ -1433,22 +1715,25 @@ export function PrivateChatPage() {
                   src={other.photoURL}
                   name={other.displayName}
                   size="xl"
-                  isOnline={other.isOnline}
+                  isDeleted={isDeletedUser}
+                  isOnline={!other.isBot && !isDeletedUser && other.isOnline}
                   className="mx-auto"
                 />
               )}
               <div>
                 <EntityName
-                  name={other.displayName}
-                  isOfficial={other.isOfficial}
-                  isVerified={other.isVerified}
+                  name={isDeletedUser ? 'Deleted User' : other.displayName}
+                  isOfficial={!isDeletedUser && other.isOfficial}
+                  isVerified={!isDeletedUser && other.isVerified}
                   badgeSize={16}
                   className="justify-center"
                   nameClassName="text-base font-bold text-slate-900 dark:text-white"
                 />
-                <p className="text-xs font-mono text-sky-600 dark:text-sky-400 mt-0.5">@{other.username}</p>
+                {!isDeletedUser && other.username && (
+                  <p className="text-xs font-mono text-sky-600 dark:text-sky-400 mt-0.5">@{other.username}</p>
+                )}
               </div>
-              {other.bio && <p className="text-sm text-slate-600 dark:text-slate-400">{other.bio}</p>}
+              {!isDeletedUser && other.bio && <p className="text-sm text-slate-600 dark:text-slate-400">{other.bio}</p>}
             </div>
 
             <div className="pt-4 space-y-2 text-sm">
@@ -1521,18 +1806,6 @@ export function PrivateChatPage() {
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">Bot Username</label>
-                        <input
-                          type="text"
-                          required
-                          minLength={4}
-                          maxLength={32}
-                          value={botUsername}
-                          onChange={(e) => setBotUsername(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
-                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"
-                        />
-                      </div>
-                      <div>
                         <label className="block text-[11px] font-medium text-slate-500 mb-1">Bot Bio</label>
                         <textarea
                           rows={3}
@@ -1542,6 +1815,21 @@ export function PrivateChatPage() {
                           className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                         />
                       </div>
+                      {!other.isNonRepliable && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                            Welcome Description
+                          </label>
+                          <textarea
+                            rows={3}
+                            maxLength={512}
+                            value={botDescription}
+                            onChange={(e) => setBotDescription(e.target.value)}
+                            placeholder="What can this bot do?"
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                          />
+                        </div>
+                      )}
                       <button
                         type="submit"
                         disabled={savingBot || botPhotoPct !== null}
@@ -1590,13 +1878,15 @@ export function PrivateChatPage() {
                   <span className="text-[11px] font-medium">{isArchived ? 'Unarchive' : 'Archive'}</span>
                 </button>
               </div>
-              <Link
-                to={`/u/${other.username}`}
-                onClick={() => setInfoOpen(false)}
-                className="block w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-center font-medium"
-              >
-                View Full Profile
-              </Link>
+              {!isDeletedUser && (
+                <Link
+                  to={`/u/${other.username}`}
+                  onClick={() => setInfoOpen(false)}
+                  className="block w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-center font-medium"
+                >
+                  View Full Profile
+                </Link>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1627,7 +1917,7 @@ export function PrivateChatPage() {
                 <Trash2 className="w-4 h-4" />
                 <span>Delete Chat</span>
               </button>
-              {!isNonRepliable && (
+              {!isNonRepliable && !isDeletedUser && (
                 <>
                   <button
                     onClick={() => void toggleBlock()}
@@ -1674,7 +1964,7 @@ export function PrivateChatPage() {
         }
         onClose={() => setForwardMsg(null)}
       />
-      {other && !isNonRepliable && (
+      {other && !isNonRepliable && !isDeletedUser && (
         <ReportModal
           open={reportOpen}
           targetType="user"
@@ -1708,9 +1998,9 @@ export function PrivateChatPage() {
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">Delete Chat</h3>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
               Are you sure you want to delete your conversation with{' '}
-              <strong className="text-slate-900 dark:text-white">{other?.displayName || 'this user'}</strong>?
+              <strong className="text-slate-900 dark:text-white">{other?.displayName || 'Deleted User'}</strong>?
             </p>
-            {!isNonRepliable && other && (
+            {!isNonRepliable && !isDeletedUser && other && (
               <label className="mt-4 flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -1740,7 +2030,7 @@ export function PrivateChatPage() {
                 onClick={async () => {
                   setDeleteChatModal((prev) => (prev ? { ...prev, deleting: true } : prev));
                   try {
-                    const scope = !isNonRepliable && deleteChatModal.deleteForBoth ? 'both' : 'me';
+                    const scope = !isNonRepliable && !isDeletedUser && deleteChatModal.deleteForBoth ? 'both' : 'me';
                     await apiFetch(`/api/chats/${chatId}?scope=${scope}`, { method: 'DELETE' });
                     outletCtx?.refreshSidebar?.();
                     showToast(
@@ -1860,7 +2150,7 @@ export function PrivateChatPage() {
         if (!activeMsg || activeMsg.deletedAt || isSelectionMode) return null;
         const isMineMsg = activeMsg.senderId === uid;
         const actions: OverlayMenuAction[] = [];
-        if (!isNonRepliable) {
+        if (!isNonRepliable && !isDeletedUser) {
           actions.push({
             id: 'reply',
             label: 'Reply',
@@ -1900,7 +2190,7 @@ export function PrivateChatPage() {
             });
           },
         });
-        if (isMineMsg && activeMsg.type === 'text') {
+        if (isMineMsg && activeMsg.type === 'text' && !isDeletedUser) {
           actions.push({
             id: 'edit',
             label: 'Edit message',

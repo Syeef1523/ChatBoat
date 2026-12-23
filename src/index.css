@@ -49,11 +49,16 @@ body {
 input,
 textarea,
 select,
-[contenteditable="true"] {
-  -webkit-user-select: text;
-  -moz-user-select: text;
-  -ms-user-select: text;
-  user-select: text;
+[contenteditable],
+[contenteditable="true"],
+[contenteditable] *,
+[contenteditable="true"] * {
+  -webkit-user-select: text !important;
+  -moz-user-select: text !important;
+  -ms-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: none !important;
+  touch-action: auto;
 }
 
 html.cb-shell-locked,
@@ -108,3 +113,174 @@ body.cb-shell-locked {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Telegram-style grainy animated spoiler overlay */
+@keyframes cb-spoiler-drift-a {
+  0% {
+    background-position: 0px 0px, 0px 0px;
+  }
+  100% {
+    background-position: 48px 32px, -36px 24px;
+  }
+}
+
+@keyframes cb-spoiler-drift-b {
+  0% {
+    background-position: 0px 0px, 12px 6px;
+    opacity: 0.8;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    background-position: -32px -44px, 40px -20px;
+    opacity: 0.8;
+  }
+}
+
+.cb-spoiler-grain {
+  position: relative;
+  display: inline-block;
+  border-radius: 6px;
+  padding: 0 3px;
+  margin: 0 1px;
+  vertical-align: baseline;
+  overflow: hidden;
+  cursor: pointer;
+  border: 0;
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90' viewBox='0 0 90 90'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.48'/%3E%3C/svg%3E");
+  background-size: 90px 90px;
+}
+
+.cb-spoiler-grain::before,
+.cb-spoiler-grain::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.cb-spoiler-grain::before {
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.72) 0.9px, transparent 1.15px),
+    radial-gradient(circle, rgba(148, 163, 184, 0.65) 0.75px, transparent 1.05px);
+  background-size: 11px 11px, 15px 15px;
+  background-position: 0 0, 5px 7px;
+  animation: cb-spoiler-drift-a 3.2s linear infinite;
+}
+
+.cb-spoiler-grain::after {
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.55) 0.8px, transparent 1.1px),
+    radial-gradient(circle, rgba(15, 23, 42, 0.38) 0.7px, transparent 1px);
+  background-size: 13px 13px, 9px 9px;
+  background-position: 3px 2px, 6px 5px;
+  animation: cb-spoiler-drift-b 2.6s ease-in-out infinite;
+}
+
+/* Composer spoiler preview: grainy dust over lightly readable text so user can still edit */
+.cb-spoiler-grain-preview {
+  position: relative;
+  display: inline;
+  border-radius: 5px;
+  padding: 0 3px;
+  background-color: rgba(148, 163, 184, 0.28);
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.75) 0.8px, transparent 1.05px),
+    radial-gradient(circle, rgba(71, 85, 105, 0.5) 0.7px, transparent 0.95px),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.92' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='0.28'/%3E%3C/svg%3E");
+  background-size: 10px 10px, 14px 14px, 80px 80px;
+  animation: cb-spoiler-drift-a 3.8s linear infinite;
+}
+
+.dark .cb-spoiler-grain-preview {
+  background-color: rgba(148, 163, 184, 0.3);
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.65) 0.8px, transparent 1.05px),
+    radial-gradient(circle, rgba(15, 23, 42, 0.55) 0.7px, transparent 0.95px),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.92' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='0.34'/%3E%3C/svg%3E");
+  background-size: 10px 10px, 14px 14px, 80px 80px;
+}
+
+/* Rich-text WYSIWYG composer styles (no raw markdown markers shown) */
+.cb-rich-editor:empty::before {
+  content: attr(data-placeholder);
+  color: rgb(148 163 184);
+  pointer-events: none;
+}
+
+.dark .cb-rich-editor:empty::before {
+  color: rgb(100 116 139);
+}
+
+.cb-rich-editor strong,
+.cb-rich-editor b {
+  font-weight: 700;
+}
+
+.cb-rich-editor em,
+.cb-rich-editor i {
+  font-style: italic;
+}
+
+.cb-rich-editor u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cb-rich-editor s,
+.cb-rich-editor strike,
+.cb-rich-editor del {
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.cb-rich-editor code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+
+.cb-rich-editor code[data-codeblock="true"] {
+  display: block;
+  padding: 0;
+  margin: 2px 0;
+  white-space: pre-wrap;
+}
+
+.cb-rich-editor a {
+  color: #007AFF;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dark .cb-rich-editor a {
+  color: #4EA8FF;
+}
+
+.cb-rich-editor blockquote {
+  position: relative;
+  border-left: 3.5px solid #007AFF;
+  background-color: rgba(0, 122, 255, 0.1);
+  border-radius: 8px;
+  padding: 5px 24px 5px 10px;
+  margin: 3px 0;
+  font-size: 0.94em;
+  line-height: 1.38;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 11' fill='%23007AFF' fill-opacity='0.65'%3E%3Cpath d='M1.2 0h3.1C5 0 5.5.5 5.5 1.2v3.6C5.5 7.4 4.1 9.3 1.7 10.4a.75.75 0 0 1-.63-1.36c1.45-.68 2.25-1.73 2.4-3.04H1.2C.5 6 0 5.5 0 4.8V1.2C0 .5.5 0 1.2 0zm7.5 0h3.1c.7 0 1.2.5 1.2 1.2v3.6c0 2.6-1.4 4.5-3.8 5.6a.75.75 0 0 1-.63-1.36c1.45-.68 2.25-1.73 2.4-3.04H8.7c-.7 0-1.2-.5-1.2-1.2V1.2C7.5.5 8 0 8.7 0z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-size: 11px 9.5px;
+  background-position: right 7px top 6px;
+}
+
+.dark .cb-rich-editor blockquote {
+  border-left-color: #0A84FF;
+  background-color: rgba(10, 132, 255, 0.16);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 11' fill='%230A84FF' fill-opacity='0.75'%3E%3Cpath d='M1.2 0h3.1C5 0 5.5.5 5.5 1.2v3.6C5.5 7.4 4.1 9.3 1.7 10.4a.75.75 0 0 1-.63-1.36c1.45-.68 2.25-1.73 2.4-3.04H1.2C.5 6 0 5.5 0 4.8V1.2C0 .5.5 0 1.2 0zm7.5 0h3.1c.7 0 1.2.5 1.2 1.2v3.6c0 2.6-1.4 4.5-3.8 5.6a.75.75 0 0 1-.63-1.36c1.45-.68 2.25-1.73 2.4-3.04H8.7c-.7 0-1.2-.5-1.2-1.2V1.2C7.5.5 8 0 8.7 0z'/%3E%3C/svg%3E");
+}
+

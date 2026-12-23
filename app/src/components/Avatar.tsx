@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { Ghost } from 'lucide-react';
 import { useResolvedAssetUrl } from '../lib/api';
 
 interface AvatarProps {
@@ -6,6 +7,7 @@ interface AvatarProps {
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   isOnline?: boolean;
+  isDeleted?: boolean;
   storyCount?: number;
   hasUnviewedStories?: boolean;
   className?: string;
@@ -140,45 +142,60 @@ export function StoryRingSvg({
   );
 }
 
+const DELETED_ICON_MAP = {
+  xs: 'w-3.5 h-3.5',
+  sm: 'w-4 h-4',
+  md: 'w-5 h-5',
+  lg: 'w-6 h-6',
+  xl: 'w-9 h-9',
+};
+
 export function Avatar({
   src,
   name,
   size = 'md',
   isOnline = false,
+  isDeleted = false,
   storyCount = 0,
   hasUnviewedStories = true,
   className = '',
 }: AvatarProps) {
   const [failed, setFailed] = useState(false);
 
-  const resolvedSrc = useResolvedAssetUrl(src || '');
+  const resolvedSrc = useResolvedAssetUrl(isDeleted ? '' : src || '');
 
   useEffect(() => {
     setFailed(false);
   }, [resolvedSrc]);
 
-  const hasStories = storyCount > 0;
+  const hasStories = !isDeleted && storyCount > 0;
   const dim = RING_DIM_MAP[size];
   const outer = dim.avatar + dim.pad * 2;
 
-  const avatarNode =
-    resolvedSrc && !failed ? (
-      <img
-        src={resolvedSrc}
-        alt={name}
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className={`${SIZE_MAP[size]} rounded-full object-cover bg-slate-200 dark:bg-slate-800`}
-      />
-    ) : (
-      <div
-        className={`${SIZE_MAP[size]} rounded-full bg-gradient-to-br from-sky-500 to-sky-700 text-white font-display font-semibold flex items-center justify-center select-none`}
-        aria-label={name}
-      >
-        {getInitials(name)}
-      </div>
-    );
+  const avatarNode = isDeleted ? (
+    <div
+      className={`${SIZE_MAP[size]} rounded-full bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center select-none`}
+      aria-label="Deleted User"
+    >
+      <Ghost className={DELETED_ICON_MAP[size]} />
+    </div>
+  ) : resolvedSrc && !failed ? (
+    <img
+      src={resolvedSrc}
+      alt={name}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`${SIZE_MAP[size]} rounded-full object-cover bg-slate-200 dark:bg-slate-800`}
+    />
+  ) : (
+    <div
+      className={`${SIZE_MAP[size]} rounded-full bg-gradient-to-br from-sky-500 to-sky-700 text-white font-display font-semibold flex items-center justify-center select-none`}
+      aria-label={name}
+    >
+      {getInitials(name)}
+    </div>
+  );
 
   return (
     <div
@@ -193,7 +210,7 @@ export function Avatar({
         />
       )}
       {avatarNode}
-      {isOnline && (
+      {isOnline && !isDeleted && (
         <span
           title="Online"
           className={`absolute z-10 ${DOT_POS_MAP[size]} rounded-full bg-emerald-500 border-white dark:border-slate-900 ${DOT_MAP[size]}`}

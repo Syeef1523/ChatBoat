@@ -4,18 +4,21 @@ import cookieParser from 'cookie-parser';
 import { attachAuth } from './middleware.ts';
 import { createApiRouter } from './routes.ts';
 import { ensureRtdbReady, syncLatestFromRtdbIfStale } from './store.ts';
+import { createBotApiMiddleware } from './bots.ts';
+import { emitToUser, emitToUsers } from './ws.ts';
 
 export function createExpressApp(): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
 
-  // Normalize Netlify Function invocation paths so both /api/* and /.netlify/functions/api/* resolve identically
+  // Normalize Netlify Function invocation paths so /api/* and /bot* resolve cleanly
   app.use((req, _res, next) => {
     if (req.url === '/.netlify/functions/api') {
       req.url = '/api';
     } else if (req.url.startsWith('/.netlify/functions/api/')) {
-      req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
+      const remainder = req.url.slice('/.netlify/functions/api/'.length);
+      req.url = remainder.startsWith('bot') ? `/${remainder}` : `/api/${remainder}`;
     } else if (req.url.startsWith('/.netlify/functions/api?')) {
       req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
     }
@@ -42,11 +45,32 @@ export function createExpressApp(): express.Express {
   app.use(cookieParser());
 
   app.use('/api', async (req, _res, next) => {
-    await ensureRtdbReady();
-    if (!req.path.startsWith('/uploads/') && req.path !== '/health') {
-      await syncLatestFromRtdbIfStale();
+    if (req.path !== '/health') {
+      await ensureRtdbReady();
+      if (!req.path.startsWith('/uploads/')) {
+        const isBotApiCall = /^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path);
+        await syncLatestFromRtdbIfStale(isBotApiCall ? 0 : undefined);
+      }
     }
     next();
+  });
+
+  const botApiMiddleware = createBotApiMiddleware({ emitToUser, emitToUsers });
+
+  // Mount Telegram-style Bot API: /bot<TOKEN>/<METHOD>
+  app.use(async (req, res, next) => {
+    if (/^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
+      await ensureRtdbReady();
+      await syncLatestFromRtdbIfStale(0);
+      botApiMiddleware(req, res, next);
+      return;
+    }
+    next();
+  });
+
+  // If a browser visits /bot/:username, redirect gracefully to /b/:username
+  app.get('/bot/:username', (req, res) => {
+    res.redirect(301, `/b/${encodeURIComponent(req.params.username)}`);
   });
 
   app.use(attachAuth);

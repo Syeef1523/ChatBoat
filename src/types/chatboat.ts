@@ -47,10 +47,13 @@ export interface UserPublic {
   isOwner: boolean;
   isBot?: boolean;
   isNonRepliable?: boolean;
+  isDeleted?: boolean;
   isOnline: boolean;
   lastSeen: number;
   storyCount?: number;
   hasUnviewedStories?: boolean;
+  botCommands?: BotCommand[];
+  botDescription?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -91,6 +94,8 @@ export interface Message {
   forwardedFrom: { name: string; username?: string } | null;
   reactions: Record<string, string[]>;
   readBy: string[];
+  replyMarkup?: BotReplyMarkup | null;
+  isBotCommand?: boolean;
   createdAt: number;
   editedAt: number | null;
   deletedAt: number | null;
@@ -112,6 +117,7 @@ export interface Chat {
   clearedAt: Record<string, number>;
   deletedFor: Record<string, number>;
   pinnedMessageId: string | null;
+  activeReplyKeyboard?: BotReplyKeyboardMarkup | null;
   otherUser?: UserPublic | null;
 }
 
@@ -166,6 +172,7 @@ export interface GroupMessage {
   replyTo: MessageReplySnapshot | null;
   forwardedFrom?: { name: string; username?: string } | null;
   reactions: Record<string, string[]>;
+  replyMarkup?: BotReplyMarkup | null;
   createdAt: number;
   editedAt: number | null;
   deletedAt: number | null;
@@ -366,4 +373,108 @@ export interface AdminStats {
   appUpdateSize?: string;
   virtualNumbersCount?: number;
   activeOtpsCount?: number;
+  totalBots?: number;
 }
+
+export interface AdminBotItem extends UserPrivate {
+  botId: string;
+  ownerUid: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  isSystemBot: boolean;
+  commandsCount: number;
+  webhookActive: boolean;
+  webhookUrl: string;
+  pendingUpdatesCount: number;
+}
+
+export interface BotCommand {
+  command: string;
+  description: string;
+}
+
+export interface BotInlineKeyboardButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+  copy_text?: { text: string } | string;
+}
+
+export interface BotInlineKeyboardMarkup {
+  inline_keyboard: BotInlineKeyboardButton[][];
+}
+
+export interface BotKeyboardButton {
+  text: string;
+  request_contact?: boolean;
+  request_location?: boolean;
+}
+
+export interface BotReplyKeyboardMarkup {
+  keyboard: (BotKeyboardButton | string)[][];
+  resize_keyboard?: boolean;
+  one_time_keyboard?: boolean;
+  input_field_placeholder?: string;
+}
+
+export interface BotReplyKeyboardRemove {
+  remove_keyboard: true;
+}
+
+export type BotReplyMarkup =
+  | BotInlineKeyboardMarkup
+  | BotReplyKeyboardMarkup
+  | BotReplyKeyboardRemove;
+
+export interface BotUpdate {
+  update_id: number;
+  message?: {
+    message_id: string;
+    date: number;
+    text?: string;
+    caption?: string;
+    photo?: Array<{ url: string; file_id: string }>;
+    from: {
+      id: string;
+      is_bot: boolean;
+      first_name: string;
+      username: string;
+      is_verified?: boolean;
+      is_official?: boolean;
+      photo_url?: string;
+      phone_number?: string;
+    };
+    chat: {
+      id: string;
+      type: 'private' | 'group' | 'channel';
+      title?: string;
+      username?: string;
+    };
+    reply_to_message?: {
+      message_id: string;
+      text?: string;
+    };
+  };
+  callback_query?: {
+    id: string;
+    from: {
+      id: string;
+      is_bot: boolean;
+      first_name: string;
+      username: string;
+    };
+    message: {
+      message_id: string;
+      date: number;
+      text?: string;
+      chat: {
+        id: string;
+        type: 'private' | 'group' | 'channel';
+        title?: string;
+        username?: string;
+      };
+    };
+    data: string;
+  };
+}
+

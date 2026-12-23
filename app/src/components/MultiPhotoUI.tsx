@@ -118,7 +118,10 @@ export function StagedPhotosBar({
   if (photos.length === 0 && !uploadProgress && !errorText) return null;
 
   return (
-    <div className="px-3.5 py-2.5 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] space-y-2 text-xs">
+    <div
+      data-composer-banner="true"
+      className="px-3.5 py-2.5 bg-[#F7F7F8]/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-black/[0.08] dark:border-white/[0.08] space-y-2 text-xs"
+    >
       {photos.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           {photos.map((photo, idx) => (
@@ -204,6 +207,7 @@ function ChatPhotoItem({
   alt,
   imgClassName,
   boxClassName,
+  loadedClassName = 'w-fit max-w-full',
   onClick,
   overlayBadge,
 }: {
@@ -211,6 +215,7 @@ function ChatPhotoItem({
   alt: string;
   imgClassName: string;
   boxClassName: string;
+  loadedClassName?: string;
   onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
   overlayBadge?: React.ReactNode;
 }) {
@@ -236,7 +241,7 @@ function ChatPhotoItem({
   return (
     <div
       className={`relative overflow-hidden ${
-        status === 'loaded' ? '' : boxClassName
+        status === 'loaded' ? loadedClassName : boxClassName
       }`}
     >
       <ResolvedImage
@@ -291,8 +296,8 @@ export function MessagePhotoGrid({
   if (images.length === 1) {
     const isFullWidth = /\bw-full\b/.test(singleClassName);
     const singleBoxClass = isFullWidth
-      ? 'w-full h-56 sm:h-64 rounded-xl'
-      : 'w-56 sm:w-64 h-48 sm:h-52 max-w-full rounded-[14px]';
+      ? 'w-full max-w-[1024px] aspect-[1024/1024] rounded-xl'
+      : 'w-52 h-52 sm:w-72 sm:h-72 md:w-80 md:h-80 shrink-0 aspect-[1024/1024] rounded-[14px]';
 
     return (
       <ChatPhotoItem
@@ -300,6 +305,7 @@ export function MessagePhotoGrid({
         alt={alt}
         imgClassName={singleClassName}
         boxClassName={singleBoxClass}
+        loadedClassName={isFullWidth ? 'w-full rounded-xl' : 'w-fit max-w-full rounded-[14px]'}
         onClick={(e) => {
           e.stopPropagation();
           onOpenPhoto(images, 0);
@@ -314,7 +320,7 @@ export function MessagePhotoGrid({
   return (
     <div
       data-lightbox="true"
-      className="grid grid-cols-2 gap-0.5 rounded-[14px] overflow-hidden w-64 sm:w-80 max-w-full"
+      className="grid grid-cols-2 gap-0.5 rounded-[14px] overflow-hidden w-52 sm:w-72 md:w-80 shrink-0"
     >
       {visibleImages.map((imgSrc, idx) => {
         const isFirstOfThree = images.length === 3 && idx === 0;
@@ -337,6 +343,7 @@ export function MessagePhotoGrid({
               alt={`${alt} (${idx + 1}/${images.length})`}
               imgClassName="w-full h-full object-cover hover:scale-[1.02] transition-transform duration-150"
               boxClassName="w-full h-full"
+              loadedClassName="w-full h-full"
               overlayBadge={
                 isFourthOverflowTile ? (
                   <div className="absolute inset-0 bg-slate-950/60 text-white flex items-center justify-center text-lg font-bold tracking-tight">

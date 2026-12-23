@@ -98,6 +98,7 @@ export function AdminGroupsPage() {
                       name={g.name}
                       isOfficial={g.isOfficial}
                       isVerified={g.isVerified}
+                      isBanned={Boolean(g.isBanned)}
                       badgeSize={14}
                       nameClassName="font-semibold text-sm"
                     />
@@ -182,6 +183,7 @@ export function AdminGroupsPage() {
                             name={g.name}
                             isOfficial={g.isOfficial}
                             isVerified={g.isVerified}
+                            isBanned={Boolean(g.isBanned)}
                             badgeSize={14}
                             nameClassName="font-semibold"
                           />

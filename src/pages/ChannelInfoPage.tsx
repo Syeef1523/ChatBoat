@@ -22,14 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch, uploadImageWithProgress } from '../lib/api';
+import { ApiError, apiFetch, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Channel, UserPublic } from '../types/chatboat';
 import { Avatar } from '../components/Avatar';
-import { EntityName, OfficialBadge, VerifiedBadge, OfficialVerificationNotice } from '../components/EntityBadges';
-import { ConfirmDialog, ReportModal } from '../components/Modals';
+import { EntityName, OfficialVerificationNotice } from '../components/EntityBadges';
+import { BannedEntityModal, ConfirmDialog, ReportModal } from '../components/Modals';
 
 interface AdminEntry extends UserPublic {
   isChannelOwner: boolean;
@@ -71,14 +71,21 @@ export function ChannelInfoPage() {
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deletingChannel, setDeletingChannel] = useState(false);
+  const [bannedModal, setBannedModal] = useState<{ entityId: string; entityName?: string } | null>(null);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
     setError('');
+    setBannedModal(null);
     try {
       const res = username
         ? await apiFetch<{ channel: Channel }>(`/api/channels/by-username/${username}`)
         : await apiFetch<{ channel: Channel }>(`/api/channels/${channelId}`);
+      if (res.channel.isBanned && res.channel.ownerId !== user?.uid && !user?.isOwner) {
+        setChannel(null);
+        setBannedModal({ entityId: res.channel.channelId, entityName: res.channel.name });
+        return;
+      }
       setChannel(res.channel);
       setEditName(res.channel.name);
       setEditUsername(res.channel.username);
@@ -109,6 +116,13 @@ export function ChannelInfoPage() {
       }
     } catch (err) {
       setChannel(null);
+      if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+        setBannedModal({
+          entityId: String(err.details?.entityId || channelId || ''),
+          entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Channel unavailable');
     } finally {
       setLoading(false);
@@ -136,6 +150,8 @@ export function ChannelInfoPage() {
         username?: string;
         description?: string;
         photoURL?: string;
+        isOfficial?: boolean;
+        isVerified?: boolean;
         updatedAt?: number;
       };
       if (data.channelId !== channel.channelId) return;
@@ -147,6 +163,8 @@ export function ChannelInfoPage() {
               ...(data.username !== undefined ? { username: data.username } : {}),
               ...(data.description !== undefined ? { description: data.description } : {}),
               ...(data.photoURL !== undefined ? { photoURL: data.photoURL } : {}),
+              ...(data.isOfficial !== undefined ? { isOfficial: data.isOfficial } : {}),
+              ...(data.isVerified !== undefined ? { isVerified: data.isVerified } : {}),
               ...(data.updatedAt !== undefined ? { updatedAt: data.updatedAt } : {}),
             }
           : prev
@@ -236,20 +254,6 @@ export function ChannelInfoPage() {
     }
   };
 
-  const toggleBadge = async (patch: { isOfficial?: boolean; isVerified?: boolean }) => {
-    if (!channel) return;
-    try {
-      const res = await apiFetch<{ channel: Channel }>(`/api/channels/${channel.channelId}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      setChannel(res.channel);
-      showToast('Channel badge updated successfully!', 'success');
-      outletCtx?.refreshSidebar?.();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to update badge', 'error');
-    }
-  };
 
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,6 +282,24 @@ export function ChannelInfoPage() {
     );
   }
 
+  if (bannedModal) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+        <BannedEntityModal
+          open={true}
+          entityType="channel"
+          entityId={bannedModal.entityId || channelId || ''}
+          entityName={bannedModal.entityName}
+          onLeft={() => {
+            outletCtx?.refreshSidebar?.();
+            navigate('/app');
+          }}
+          onClose={() => navigate('/app')}
+        />
+      </div>
+    );
+  }
+
   if (error || !channel) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
@@ -291,8 +313,9 @@ export function ChannelInfoPage() {
     );
   }
 
+  const isBannedEntity = Boolean(channel.isBanned);
   const isOwner = channel.ownerId === user?.uid;
-  const canPublish = isOwner || channel.myRole === 'admin';
+  const canPublish = !isBannedEntity && (isOwner || channel.myRole === 'admin');
   const shareUrl = buildShareUrl(`/c/${channel.username}`);
   const canReport = Boolean(!isOwner && user);
 
@@ -364,6 +387,7 @@ export function ChannelInfoPage() {
                 name={channel.name}
                 isOfficial={channel.isOfficial}
                 isVerified={channel.isVerified}
+                isBanned={Boolean(channel.isBanned)}
                 badgeSize={19}
                 className="justify-center"
                 nameClassName="text-xl sm:text-2xl font-display font-bold text-slate-900 dark:text-white"
@@ -447,35 +471,6 @@ export function ChannelInfoPage() {
           {channel.isOfficial && (
             <div className="px-5 sm:px-7 pb-4">
               <OfficialVerificationNotice />
-            </div>
-          )}
-
-          {(isOwner || user?.isOwner) && (
-            <div className="px-5 sm:px-7 pt-3 pb-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void toggleBadge({ isOfficial: !channel.isOfficial })}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
-                  channel.isOfficial
-                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <OfficialBadge size={14} />
-                <span>{channel.isOfficial ? 'Official Badge: On' : '+ Official Badge'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleBadge({ isVerified: !channel.isVerified })}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
-                  channel.isVerified
-                    ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <VerifiedBadge size={14} />
-                <span>{channel.isVerified ? 'Verified Badge: On' : '+ Verified Badge'}</span>
-              </button>
             </div>
           )}
 
@@ -675,7 +670,7 @@ export function ChannelInfoPage() {
               <span>Channel Administrators ({admins.length})</span>
             </h3>
 
-            {isOwner && (
+            {isOwner && !isBannedEntity && (
               <form onSubmit={handleAddAdmin} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <input
                   type="text"
@@ -719,7 +714,7 @@ export function ChannelInfoPage() {
                       </p>
                     </div>
                   </Link>
-                  {isOwner && !adm.isChannelOwner && (
+                  {isOwner && !isBannedEntity && !adm.isChannelOwner && (
                     <button
                       type="button"
                       onClick={async () => {

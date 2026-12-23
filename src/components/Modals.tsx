@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Download, AlertTriangle, Flag, Forward, Search, ChevronLeft, ChevronRight } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, Download, AlertTriangle, Ban, Flag, Forward, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 import { ApiError, apiFetch, useResolvedAssetUrl } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -54,7 +55,7 @@ export function ImageLightbox({
   if (gallery.length === 0 || !currentSrc) return null;
 
   const handleDownload = async () => {
-    if (downloading) return;
+    if (downloading || !resolvedSrc) return;
     setDownloading(true);
 
     const getFilename = (mimeType?: string) => {
@@ -145,13 +146,15 @@ export function ImageLightbox({
           </button>
         )}
 
-        <img
-          src={resolvedSrc}
-          alt={alt || `Shared photo ${activeIndex + 1}`}
-          referrerPolicy="no-referrer"
-          onClick={(e) => e.stopPropagation()}
-          className="max-w-full max-h-[75vh] rounded-2xl object-contain shadow-2xl"
-        />
+        {resolvedSrc ? (
+          <img
+            src={resolvedSrc}
+            alt={alt || `Shared photo ${activeIndex + 1}`}
+            referrerPolicy="no-referrer"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[75vh] rounded-2xl object-contain shadow-2xl"
+          />
+        ) : null}
 
         {gallery.length > 1 && (
           <button
@@ -421,13 +424,14 @@ export function ForwardModal({
   const q = filter.trim().toLowerCase();
   const filteredChats = chats.filter(
     (c) =>
+      !c.otherUser?.isDeleted &&
       !c.otherUser?.isNonRepliable &&
       (!q ||
         c.otherUser?.displayName.toLowerCase().includes(q) ||
         c.otherUser?.username.toLowerCase().includes(q))
   );
   const filteredGroups = groups.filter(
-    (g) => !q || g.name.toLowerCase().includes(q) || g.username.toLowerCase().includes(q)
+    (g) => !g.isBanned && (!q || g.name.toLowerCase().includes(q) || g.username.toLowerCase().includes(q))
   );
 
   const normalizedImageURLs =
@@ -567,7 +571,7 @@ export function ForwardModal({
                   </span>
                 </button>
               ))}
-              {filteredGroups.map((g) => (
+              {filteredGroups.filter((g) => !g.isBanned).map((g) => (
                 <button
                   key={g.groupId}
                   onClick={() => forwardToGroup(g.groupId)}
@@ -596,3 +600,111 @@ export function ForwardModal({
     </div>
   );
 }
+
+export function BannedEntityModal({
+  open,
+  entityType,
+  entityId,
+  entityName,
+  onLeft,
+  onClose,
+}: {
+  open: boolean;
+  entityType: 'channel' | 'group';
+  entityId: string;
+  entityName?: string;
+  onLeft?: () => void;
+  onClose: () => void;
+}) {
+  const { showToast } = useToast();
+  const [leaving, setLeaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !leaving) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, leaving, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  const isChannel = entityType === 'channel';
+  const leaveLabel = isChannel ? 'Leave channel' : 'Leave group';
+
+  const handleLeave = async () => {
+    if (leaving) return;
+    setLeaving(true);
+    try {
+      if (isChannel) {
+        await apiFetch(`/api/channels/${entityId}/subscribe`, { method: 'DELETE' });
+      } else {
+        await apiFetch(`/api/groups/${entityId}/leave`, { method: 'POST' });
+      }
+      showToast(
+        entityName ? `Left ${entityName}.` : isChannel ? 'Left channel.' : 'Left group.',
+        'info'
+      );
+      onLeft?.();
+      onClose();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : isChannel ? 'Failed to leave channel' : 'Failed to leave group',
+        'error'
+      );
+    } finally {
+      setLeaving(false);
+    }
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onClick={() => {
+        if (!leaving) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="banned-entity-title"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[320px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden text-center"
+      >
+        <div className="px-6 pt-6 pb-5 space-y-3">
+          <div className="w-12 h-12 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
+            <Ban className="w-6 h-6 stroke-[2]" />
+          </div>
+          <h3 id="banned-entity-title" className="text-[17px] font-bold text-slate-900 dark:text-white leading-tight">
+            Not Available
+          </h3>
+          <p className="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-300">
+            This {isChannel ? 'channel' : 'group'} can&apos;t be displayed because it violated ChatBoat&apos;s Terms of Service.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-700/80 border-t border-slate-200 dark:border-slate-700/80">
+          <button
+            type="button"
+            disabled={leaving}
+            onClick={() => void handleLeave()}
+            className="py-3 text-[14px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 active:bg-red-100 dark:active:bg-red-950/50 disabled:opacity-50 transition-colors"
+          >
+            {leaving ? 'Leaving...' : leaveLabel}
+          </button>
+          <button
+            type="button"
+            disabled={leaving}
+            onClick={onClose}
+            className="py-3 text-[14px] font-semibold text-[#007AFF] dark:text-[#0A84FF] hover:bg-slate-50 dark:hover:bg-slate-800/80 active:bg-slate-100 dark:active:bg-slate-800 disabled:opacity-50 transition-colors"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+

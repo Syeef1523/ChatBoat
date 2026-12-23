@@ -3,24 +3,26 @@ import { useEffect, useState } from 'react';
 export class ApiError extends Error {
   status: number;
   code?: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
 const API_BASE_STORAGE_KEY = 'cb_api_base_url';
 const SESSION_TOKEN_STORAGE_KEY = 'cb_session_token';
+// Set VITE_API_BASE_URL in app/.env (or replace this default) with your live Netlify site URL
 export const DEFAULT_CHATBOAT_BASE_URL = 'https://chatboat.orgs.bd';
 
 type BackendMode = 'unknown' | 'server' | 'static';
 let runtimeBackendMode: BackendMode = 'unknown';
 let runtimeFallbackBaseUrl = '';
 let detectModePromise: Promise<BackendMode> | null = null;
-let staticBackendPromise: Promise<typeof import('./staticBackend')> | null = null;
 
 function isAndroidLocalAssetOrigin(): boolean {
   if (typeof window === 'undefined') return false;
@@ -31,15 +33,8 @@ function isAndroidLocalAssetOrigin(): boolean {
   );
 }
 
-function loadStaticBackend() {
-  if (!staticBackendPromise) {
-    staticBackendPromise = import('./staticBackend');
-  }
-  return staticBackendPromise;
-}
-
 export function isStaticHtmlMode(): boolean {
-  return runtimeBackendMode === 'static';
+  return false;
 }
 
 export async function detectBackendMode(): Promise<BackendMode> {
@@ -47,11 +42,11 @@ export async function detectBackendMode(): Promise<BackendMode> {
     runtimeBackendMode = 'server';
     return 'server';
   }
-  if (runtimeBackendMode !== 'unknown') {
-    return runtimeBackendMode;
+  if (runtimeBackendMode === 'server') {
+    return 'server';
   }
   if (!detectModePromise) {
-    detectModePromise = (async () => {
+    detectModePromise = (async (): Promise<BackendMode> => {
       if (!isAndroidLocalAssetOrigin()) {
         try {
           const res = await fetch('/api/health', { method: 'GET', cache: 'no-store' });
@@ -64,37 +59,18 @@ export async function detectBackendMode(): Promise<BackendMode> {
             }
           }
         } catch {
-          // Try hosted production origin if local relative API is unavailable
+          // Fall back to configured Netlify backend host
         }
       }
 
-      if (isAndroidLocalAssetOrigin()) {
-        try {
-          const res = await fetch(`${DEFAULT_CHATBOAT_BASE_URL}/api/health`, {
-            method: 'GET',
-            cache: 'no-store',
-          });
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (res.ok && contentType.includes('application/json')) {
-            const data = (await res.json()) as { ok?: boolean; service?: string };
-            if (data?.ok && data?.service === 'ChatBoat') {
-              runtimeFallbackBaseUrl = DEFAULT_CHATBOAT_BASE_URL;
-              runtimeBackendMode = 'server';
-              return 'server';
-            }
-          }
-        } catch {
-          // Fallback to static mode if offline or remote host unreachable
-        }
-      }
-
-      runtimeBackendMode = 'static';
-      return 'static';
+      runtimeFallbackBaseUrl = DEFAULT_CHATBOAT_BASE_URL;
+      runtimeBackendMode = 'server';
+      return 'server';
     })().finally(() => {
       detectModePromise = null;
     });
   }
-  return detectModePromise;
+  return detectModePromise ?? Promise.resolve('server');
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -199,11 +175,7 @@ export function resolveWsUrl(path = '/ws'): string {
 }
 
 export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
-  const mode = await detectBackendMode();
-  if (mode === 'static') {
-    const mod = await loadStaticBackend();
-    return mod.handleStaticApiRequest<T>(url, options, getSessionToken());
-  }
+  await detectBackendMode();
 
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -278,7 +250,8 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
     throw new ApiError(
       String(data.error || `Request failed (${res.status})`),
       res.status,
-      data.code ? String(data.code) : undefined
+      data.code ? String(data.code) : undefined,
+      data
     );
   }
 
@@ -311,37 +284,21 @@ export interface UploadedImageResult {
 }
 
 export function useResolvedAssetUrl(url: string): string {
-  const [resolved, setResolved] = useState<string>(() => resolveAssetUrl(url));
+  const [state, setState] = useState<{ url: string; value: string }>(() => ({
+    url,
+    value: resolveAssetUrl(url),
+  }));
 
   useEffect(() => {
     if (!url) {
-      setResolved('');
+      setState({ url: '', value: '' });
       return;
     }
-    const baseResolved = resolveAssetUrl(url);
-    setResolved(baseResolved);
-    if (!url.startsWith('/api/uploads/')) return;
-
-    let cancelled = false;
-    void detectBackendMode().then(async (mode) => {
-      if (cancelled || mode !== 'static') return;
-      const mod = await loadStaticBackend();
-      const cached = mod.getCachedStaticAssetUrl(url);
-      if (cached) {
-        if (!cancelled) setResolved(cached);
-        return;
-      }
-      const dataUrl = await mod.resolveStaticAssetUrl(url);
-      if (!cancelled && dataUrl) {
-        setResolved(dataUrl);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    setState({ url, value: resolveAssetUrl(url) });
   }, [url]);
 
-  return resolved;
+  if (!url) return '';
+  return state.url === url ? state.value : resolveAssetUrl(url);
 }
 
 export async function compressImageFile(file: File): Promise<File> {
@@ -409,11 +366,7 @@ export async function uploadImageWithProgress(
   }
 
   const optimizedFile = await compressImageFile(file);
-  const mode = await detectBackendMode();
-  if (mode === 'static') {
-    const mod = await loadStaticBackend();
-    return mod.handleStaticImageUpload(optimizedFile, context, getSessionToken(), onProgress);
-  }
+  await detectBackendMode();
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -482,7 +435,7 @@ export function formatRelativeTime(ts: number): string {
   const d = new Date(ts);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   }
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
@@ -493,7 +446,7 @@ export function formatRelativeTime(ts: number): string {
 }
 
 export function formatMessageTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
 export function getMessageGapClass(

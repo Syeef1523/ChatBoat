@@ -200,6 +200,7 @@ export function GlobalSearchPage() {
                           name={g.name}
                           isOfficial={g.isOfficial}
                           isVerified={g.isVerified}
+                          isBanned={Boolean(g.isBanned)}
                           badgeSize={15}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
@@ -235,6 +236,7 @@ export function GlobalSearchPage() {
                           name={ch.name}
                           isOfficial={ch.isOfficial}
                           isVerified={ch.isVerified}
+                          isBanned={Boolean(ch.isBanned)}
                           badgeSize={15}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />

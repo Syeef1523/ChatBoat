@@ -16,6 +16,8 @@ import {
 } from '../src/lib/phone.ts';
 import type {
   AdminLog,
+  BotCommand,
+  BotUpdate,
   Channel,
   ChannelComment,
   ChannelPost,
@@ -97,6 +99,41 @@ export interface VerificationTokenRecord {
   expiresAt: number;
 }
 
+export interface StoredBotMeta {
+  botUid: string;
+  botId: string;
+  ownerUid: string;
+  username: string;
+  token: string;
+  tokenHash: string;
+  about: string;
+  description: string;
+  commands: BotCommand[];
+  allowGroups: boolean;
+  privacyMode: boolean;
+  webhookUrl: string;
+  webhookSecret: string;
+  lastUpdateId: number;
+  updates: BotUpdate[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BotMotherSession {
+  step:
+    | 'awaiting_newbot_name'
+    | 'awaiting_newbot_username'
+    | 'awaiting_setname'
+    | 'awaiting_setabout'
+    | 'awaiting_setdescription'
+    | 'awaiting_setuserpic'
+    | 'awaiting_setcommands'
+    | 'awaiting_setwebhook';
+  targetBotUid?: string;
+  tempName?: string;
+  updatedAt: number;
+}
+
 export interface DatabaseState {
   meta?: {
     updatedAt: number;
@@ -128,6 +165,9 @@ export interface DatabaseState {
   adminLogs: AdminLog[];
   imageMetadata: Record<string, ImageMetadata>;
   stories: Record<string, StoredStory[]>;
+  bots: Record<string, StoredBotMeta>;
+  botTokenIndex: Record<string, string>;
+  botMotherSessions: Record<string, BotMotherSession>;
   apkDownloadUrl?: string;
   appUpdateVersion?: string;
   appUpdateSize?: string;
@@ -175,6 +215,9 @@ const EMPTY_STATE: DatabaseState = {
   adminLogs: [],
   imageMetadata: {},
   stories: {},
+  bots: {},
+  botTokenIndex: {},
+  botMotherSessions: {},
   apkDownloadUrl: '',
   appUpdateVersion: '',
   appUpdateSize: '',
@@ -188,10 +231,52 @@ function loadInitialState(): DatabaseState {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-      return {
+      const state: DatabaseState = {
         ...EMPTY_STATE,
         ...parsed,
       };
+      for (const [chatId, list] of Object.entries(state.messages || {})) {
+        if (!Array.isArray(list)) continue;
+        state.messages[chatId] = list.filter(
+          (m) => !m.deletedAt && m.text !== 'This message was deleted.'
+        );
+        const chat = state.chats?.[chatId];
+        if (chat && chat.lastMessage === 'This message was deleted.') {
+          const latest = state.messages[chatId][state.messages[chatId].length - 1];
+          chat.lastMessage = latest
+            ? latest.type === 'image'
+              ? latest.text
+                ? `Photo: ${latest.text}`
+                : 'Photo'
+              : latest.text.slice(0, 120)
+            : '';
+          chat.lastMessageType = latest ? latest.type : 'none';
+          chat.lastMessageSenderId = latest ? latest.senderId : null;
+          chat.lastMessageAt = latest ? latest.createdAt : chat.createdAt;
+        }
+      }
+      for (const [groupId, list] of Object.entries(state.groupMessages || {})) {
+        if (!Array.isArray(list)) continue;
+        state.groupMessages[groupId] = list.filter(
+          (m) => !m.deletedAt && m.text !== 'This message was deleted.'
+        );
+        const group = state.groups?.[groupId];
+        if (group && group.lastMessage.endsWith('This message was deleted.')) {
+          const latest = state.groupMessages[groupId][state.groupMessages[groupId].length - 1];
+          if (!latest) {
+            group.lastMessage = 'No messages yet';
+            group.lastMessageAt = group.createdAt;
+          } else {
+            const senderName = state.users?.[latest.senderId]?.displayName || 'Member';
+            group.lastMessage =
+              latest.type === 'system'
+                ? latest.text.slice(0, 100)
+                : `${senderName}: ${latest.type === 'image' ? 'Photo' : latest.text.slice(0, 80)}`;
+            group.lastMessageAt = latest.createdAt;
+          }
+        }
+      }
+      return state;
     }
   } catch (err) {
     console.error('Failed to load ChatBoat database, initializing fresh store:', err);
@@ -204,7 +289,51 @@ export const db: DatabaseState = loadInitialState();
 export const CB_NOTIFICATIONS_BOT_UID = 'bot_cb_notifications';
 export const CB_NOTIFICATIONS_BOT_USERNAME = 'cbnoti';
 
+export const CB_BOTMOTHER_UID = 'bot_cb_botmother';
+export const CB_BOTMOTHER_USERNAME = 'botmother';
+
+export const BOTMOTHER_COMMANDS: BotCommand[] = [
+  { command: 'newbot', description: 'Create a new bot' },
+  { command: 'mybots', description: 'Edit and manage your bots' },
+  { command: 'setname', description: 'Change a bot\'s display name' },
+  { command: 'setabouttext', description: 'Change bot about info' },
+  { command: 'setdescription', description: 'Change bot welcome description' },
+  { command: 'setuserpic', description: 'Change bot profile photo' },
+  { command: 'setcommands', description: 'Change the list of commands' },
+  { command: 'setwebhook', description: 'Configure or remove webhook URL' },
+  { command: 'token', description: 'View or copy bot API token' },
+  { command: 'revoke', description: 'Revoke and regenerate API token' },
+  { command: 'deletebot', description: 'Delete a bot permanently' },
+  { command: 'cancel', description: 'Cancel the current operation' },
+  { command: 'help', description: 'Show all available commands' },
+];
+
+export function generateBotApiToken(botId: string): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let secret = '';
+  for (let i = 0; i < 26; i += 1) {
+    secret += alphabet[crypto.randomInt(0, alphabet.length)];
+  }
+  return `${botId}:${secret}`;
+}
+
+export function hashBotToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function verifyBotTokenConstantTime(token: string, expectedHash: string): boolean {
+  if (!token || !expectedHash) return false;
+  const actual = Buffer.from(hashBotToken(token), 'hex');
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
 export function ensureSystemBots(): void {
+  if (!db.bots || typeof db.bots !== 'object') db.bots = {};
+  if (!db.botTokenIndex || typeof db.botTokenIndex !== 'object') db.botTokenIndex = {};
+  if (!db.botMotherSessions || typeof db.botMotherSessions !== 'object') db.botMotherSessions = {};
+
   const now = Date.now();
   const existing = db.users[CB_NOTIFICATIONS_BOT_UID];
   const botUsername = existing?.username || CB_NOTIFICATIONS_BOT_USERNAME;
@@ -238,8 +367,8 @@ export function ensureSystemBots(): void {
     isOwner: false,
     isBot: true,
     isNonRepliable: true,
-    isOnline: true,
-    lastSeen: now,
+    isOnline: false,
+    lastSeen: 0,
     themePreference: 'system',
     language: 'en',
     notificationPrefs: {
@@ -262,6 +391,91 @@ export function ensureSystemBots(): void {
     updatedAt: existing?.updatedAt || now,
   };
   db.usernameRegistry[botUsernameLower] = CB_NOTIFICATIONS_BOT_UID;
+
+  // Ensure Official BotMother (@botmother)
+  const existingBm = db.users[CB_BOTMOTHER_UID];
+  const bmUsername = existingBm?.username || CB_BOTMOTHER_USERNAME;
+  const bmUsernameLower = bmUsername.toLowerCase();
+  const bmUserId =
+    existingBm?.userId && /^\d{10}$/.test(existingBm.userId)
+      ? existingBm.userId
+      : generateUniqueTenDigitEntityId(new Set([botUserId]));
+  db.users[CB_BOTMOTHER_UID] = {
+    uid: CB_BOTMOTHER_UID,
+    userId: bmUserId,
+    displayName: existingBm?.displayName || 'BotMother',
+    username: bmUsername,
+    usernameLowercase: bmUsernameLower,
+    email: 'botmother@chatboat.internal',
+    emailLowercase: 'botmother@chatboat.internal',
+    phoneCountryCode: '',
+    phoneNumber: '',
+    phoneNormalized: '',
+    passwordHash: '',
+    emailVerified: true,
+    profileSetupComplete: true,
+    photoURL: existingBm?.photoURL || '',
+    bio:
+      existingBm?.bio !== undefined
+        ? existingBm.bio
+        : 'BotMother is the official bot to create and manage ChatBoat bots. Send /newbot to begin.',
+    isVerified: existingBm ? Boolean(existingBm.isVerified) : true,
+    isOfficial: existingBm ? Boolean(existingBm.isOfficial) : false,
+    isBanned: false,
+    isOwner: false,
+    isBot: true,
+    isNonRepliable: false,
+    isOnline: false,
+    lastSeen: 0,
+    themePreference: 'system',
+    language: 'en',
+    notificationPrefs: {
+      privateMessages: true,
+      groupMessages: true,
+      channelPosts: true,
+      groupInvites: true,
+      newSubscribers: true,
+      adminNotices: true,
+      browserPush: false,
+    },
+    privacyPrefs: {
+      showLastSeen: false,
+      showOnlineStatus: false,
+      allowGroupInvites: false,
+      showPhoneNumber: false,
+    },
+    chatCategories: Array.isArray(existingBm?.chatCategories) ? existingBm.chatCategories : [],
+    createdAt: existingBm?.createdAt || now,
+    updatedAt: existingBm?.updatedAt || now,
+  };
+  db.usernameRegistry[bmUsernameLower] = CB_BOTMOTHER_UID;
+  if (!db.bots[CB_BOTMOTHER_UID]) {
+    db.bots[CB_BOTMOTHER_UID] = {
+      botUid: CB_BOTMOTHER_UID,
+      botId: bmUserId,
+      ownerUid: 'system',
+      username: bmUsername,
+      token: '',
+      tokenHash: '',
+      about: 'Official ChatBoat bot creator & manager.',
+      description:
+        'I can help you create and manage ChatBoat bots.\n\nIf you are new to the ChatBoat Bot API, check the documentation at /docs/bots.',
+      commands: BOTMOTHER_COMMANDS,
+      allowGroups: false,
+      privacyMode: true,
+      webhookUrl: '',
+      webhookSecret: '',
+      lastUpdateId: 0,
+      updates: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  } else {
+    db.bots[CB_BOTMOTHER_UID].botId = bmUserId;
+    db.bots[CB_BOTMOTHER_UID].username = bmUsername;
+    db.bots[CB_BOTMOTHER_UID].commands = BOTMOTHER_COMMANDS;
+    db.bots[CB_BOTMOTHER_UID].allowGroups = false;
+  }
 }
 
 export const CB_NEWS_CHANNEL_ID = 'chn_cbnews';
@@ -333,8 +547,8 @@ export function ensureOfficialNewsChannel(): Channel {
     ];
   } else {
     db.channelUsernameRegistry[CB_NEWS_USERNAME] = channel.channelId;
-    channel.isVerified = true;
-    channel.isOfficial = false;
+    channel.isVerified = Boolean(channel.isVerified);
+    channel.isOfficial = Boolean(channel.isOfficial);
     if (!db.channelSubscribers[channel.channelId]) db.channelSubscribers[channel.channelId] = [];
     if (!db.channelPosts[channel.channelId]) db.channelPosts[channel.channelId] = [];
     if (ownerUser) {
@@ -758,7 +972,7 @@ export function defaultPrivacyPrefs(): PrivacyPrefs {
 export const PRESENCE_ONLINE_TTL_MS = 45_000;
 
 export function isUserEffectivelyOnline(user: StoredUser, now = Date.now()): boolean {
-  if (user.isBot) return true;
+  if (user.isBot) return false;
   if (user.isBanned) return false;
   if (!user.isOnline) return false;
   const lastActive = Number(user.lastSeen || 0);
@@ -785,6 +999,7 @@ export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
         ? activeStories.some((s) => !s.viewedBy?.[viewerUid])
         : true
       : false;
+  const botMeta = user.isBot ? db.bots?.[user.uid] : undefined;
   return {
     uid: user.uid,
     userId: user.userId || '',
@@ -801,13 +1016,65 @@ export function toPublicUser(user: StoredUser, viewerUid?: string): UserPublic {
     isOwner: user.isOwner,
     isBot: Boolean(user.isBot),
     isNonRepliable: Boolean(user.isNonRepliable),
-    isOnline: canSeeOnline ? effectivelyOnline : false,
-    lastSeen: canSeeLastSeen ? user.lastSeen : 0,
+    isOnline: user.isBot ? false : canSeeOnline ? effectivelyOnline : false,
+    lastSeen: user.isBot ? 0 : canSeeLastSeen ? user.lastSeen : 0,
     storyCount,
     hasUnviewedStories,
+    ...(botMeta
+      ? {
+          botCommands: Array.isArray(botMeta.commands) ? botMeta.commands : [],
+          botDescription: botMeta.description || '',
+        }
+      : {}),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
+}
+
+export function toDeletedPublicUser(uid: string): UserPublic {
+  return {
+    uid,
+    userId: '',
+    displayName: 'Deleted User',
+    username: '',
+    usernameLowercase: '',
+    phoneNumber: '',
+    phoneCountryCode: '',
+    photoURL: '',
+    bio: '',
+    isVerified: false,
+    isOfficial: false,
+    isBanned: false,
+    isOwner: false,
+    isBot: false,
+    isNonRepliable: false,
+    isDeleted: true,
+    isOnline: false,
+    lastSeen: 0,
+    storyCount: 0,
+    hasUnviewedStories: false,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
+export function collectAffectedParticipantUids(targetUid: string): string[] {
+  const uids = new Set<string>();
+  for (const chat of Object.values(db.chats || {})) {
+    if (chat.participants.includes(targetUid)) {
+      for (const p of chat.participants) {
+        if (p !== targetUid) uids.add(p);
+      }
+    }
+  }
+  for (const members of Object.values(db.groupMembers || {})) {
+    if (members.some((m) => m.uid === targetUid)) {
+      for (const m of members) {
+        if (m.uid !== targetUid) uids.add(m.uid);
+      }
+    }
+  }
+  return Array.from(uids);
 }
 
 export function toPrivateUser(user: StoredUser): UserPrivate {
@@ -818,6 +1085,7 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
       ? []
       : getActiveStoriesForUser(user.uid);
   const storyCount = activeStories.length;
+  const botMeta = user.isBot ? db.bots?.[user.uid] : undefined;
   return {
     uid: user.uid,
     userId: user.userId || '',
@@ -839,10 +1107,16 @@ export function toPrivateUser(user: StoredUser): UserPrivate {
     isOwner: user.isOwner,
     isBot: Boolean(user.isBot),
     isNonRepliable: Boolean(user.isNonRepliable),
-    isOnline: effectivelyOnline,
-    lastSeen: user.lastSeen,
+    isOnline: user.isBot ? false : effectivelyOnline,
+    lastSeen: user.isBot ? 0 : user.lastSeen,
     storyCount,
     hasUnviewedStories: storyCount > 0,
+    ...(botMeta
+      ? {
+          botCommands: Array.isArray(botMeta.commands) ? botMeta.commands : [],
+          botDescription: botMeta.description || '',
+        }
+      : {}),
     themePreference: user.themePreference,
     language: user.language,
     notificationPrefs: user.notificationPrefs,

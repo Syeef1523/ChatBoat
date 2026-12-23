@@ -1,5 +1,6 @@
 import {
   addNotification,
+  CB_BOTMOTHER_UID,
   CB_NOTIFICATIONS_BOT_UID,
   db,
   generateId,
@@ -9,6 +10,12 @@ import {
   toPublicUser,
   type StoredUser,
 } from './store.ts';
+import {
+  buildBotMessageUpdate,
+  enqueueBotUpdate,
+  handleBotMotherMessage,
+  shouldBotReceiveGroupMessage,
+} from './bots.ts';
 import type { Chat, Group, GroupMessage, Message } from '../src/types/chatboat.ts';
 
 function isTrustedHostedImageUrl(url: string): boolean {
@@ -64,7 +71,10 @@ export async function sendPrivateMessageCore(
 
   const otherUid = chat.participants.find((p) => p !== uid)!;
   const otherUser = db.users[otherUid];
-  if (!otherUser || otherUser.isBanned) {
+  if (!otherUser) {
+    return { ok: false, status: 403, error: 'Cannot send messages to a deleted account.' };
+  }
+  if (otherUser.isBanned) {
     return { ok: false, status: 403, error: 'Recipient account is unavailable.' };
   }
   if (otherUser.isNonRepliable || otherUid === CB_NOTIFICATIONS_BOT_UID) {
@@ -170,6 +180,23 @@ export async function sendPrivateMessageCore(
 
   await persistDb();
   callbacks.emitToUsers(chat.participants, 'chat:message', { chatId, message: msg, chat });
+
+  // Dispatch to BotMother or custom bot if recipient is a bot
+  if (otherUid === CB_BOTMOTHER_UID) {
+    void handleBotMotherMessage(senderUser, msg, callbacks);
+  } else if (otherUser.isBot && !otherUser.isNonRepliable) {
+    enqueueBotUpdate(
+      otherUid,
+      buildBotMessageUpdate({
+        message: msg,
+        sender: senderUser,
+        chatType: 'private',
+        chatId,
+      })
+    );
+    void persistDb();
+  }
+
   return { ok: true, message: msg, chat };
 }
 
@@ -292,5 +319,30 @@ export async function sendGroupMessageCore(
 
   await persistDb();
   callbacks.emitToUsers(memberUids, 'group:message', { groupId, message: hydrated, group });
+
+  // Dispatch group message to any bot members
+  let dispatchedBotUpdate = false;
+  for (const m of members) {
+    if (m.uid === uid) continue;
+    const mUser = db.users[m.uid];
+    if (mUser?.isBot && !mUser.isBanned && shouldBotReceiveGroupMessage(m.uid, text)) {
+      enqueueBotUpdate(
+        m.uid,
+        buildBotMessageUpdate({
+          message: msg,
+          sender: senderUser,
+          chatType: 'group',
+          chatId: groupId,
+          chatTitle: group.name,
+          chatUsername: group.username,
+        })
+      );
+      dispatchedBotUpdate = true;
+    }
+  }
+  if (dispatchedBotUpdate) {
+    void persistDb();
+  }
+
   return { ok: true, message: hydrated, group };
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
+  Ban,
   Check,
   ChevronLeft,
   Copy,
@@ -35,9 +36,10 @@ import {
   type OverlayMenuAction,
   type OverlayMenuAnchorRect,
 } from '../components/MessageOverlayMenu';
-import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
+import { BannedEntityModal, ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
 import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
+import { InlineKeyboardView } from '../components/BotUI';
 import {
   MessagePhotoGrid,
   StagedPhotosBar,
@@ -86,6 +88,7 @@ export function GroupChatPage() {
   const [deletingGroup, setDeletingGroup] = useState(false);
   const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [deletingSelected, setDeletingSelected] = useState(false);
+  const [bannedModal, setBannedModal] = useState<{ entityId: string; entityName?: string } | null>(null);
 
   const feedRef = useRef<HTMLDivElement>(null);
   const wasNearBottomRef = useRef(true);
@@ -142,21 +145,37 @@ export function GroupChatPage() {
     async (q = '') => {
       if (!groupId) return;
       setLoading(true);
+      setBannedModal(null);
       try {
         const res = await apiFetch<{ group: Group; messages: GroupMessage[]; hasMore: boolean }>(
           `/api/groups/${groupId}/messages?limit=40&q=${encodeURIComponent(q)}`
         );
+        if (res.group.isBanned && res.group.ownerId !== user?.uid) {
+          setGroup(null);
+          setMessages([]);
+          setBannedModal({ entityId: res.group.groupId, entityName: res.group.name });
+          return;
+        }
         setGroup(res.group);
-        setMessages(res.messages);
+        setMessages(res.messages.filter((m) => !m.deletedAt));
         setHasMore(res.hasMore);
       } catch (err) {
+        if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+          setGroup(null);
+          setMessages([]);
+          setBannedModal({
+            entityId: String(err.details?.entityId || groupId),
+            entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+          });
+          return;
+        }
         showToast(err instanceof Error ? err.message : 'Cannot load group', 'error');
         navigate(`/groups/${groupId}/info`);
       } finally {
         setLoading(false);
       }
     },
-    [groupId, navigate, showToast]
+    [groupId, navigate, showToast, user?.uid]
   );
 
   useEffect(() => {
@@ -217,7 +236,16 @@ export function GroupChatPage() {
     const unsub2 = subscribeWs('group:message:update', (payload) => {
       const data = payload as { groupId: string; message: GroupMessage };
       if (data.groupId !== groupId) return;
+      if (data.message.deletedAt) {
+        setMessages((prev) => prev.filter((m) => m.messageId !== data.message.messageId));
+        return;
+      }
       setMessages((prev) => prev.map((m) => (m.messageId === data.message.messageId ? data.message : m)));
+    });
+    const unsub2b = subscribeWs('group:message:deleted', (payload) => {
+      const data = payload as { groupId: string; messageId: string };
+      if (data.groupId !== groupId) return;
+      setMessages((prev) => prev.filter((m) => m.messageId !== data.messageId));
     });
     const unsub3 = subscribeWs('group:pin', (payload) => {
       const data = payload as { groupId: string; pinnedMessageId: string | null };
@@ -239,14 +267,70 @@ export function GroupChatPage() {
         navigate('/app');
       }
     });
+    const unsub6 = subscribeWs('group:updated', (payload) => {
+      const data = payload as {
+        groupId: string;
+        name?: string;
+        username?: string;
+        description?: string;
+        photoURL?: string;
+        isBanned?: boolean;
+        isPrivate?: boolean;
+        allowMemberMessages?: boolean;
+        allowMemberInvites?: boolean;
+        updatedAt?: number;
+      };
+      if (data.groupId !== groupId) return;
+      if (data.isBanned === true) {
+        setEditingMsg(null);
+        setSelectedMsgIds([]);
+        setActiveMenu(null);
+        setReplyTo(null);
+        setForwardMsg(null);
+        const ownerId = group?.ownerId;
+        if (ownerId && ownerId !== user?.uid) {
+          setGroup(null);
+          setMessages([]);
+          setBannedModal({ entityId: groupId, entityName: data.name ?? group?.name });
+          outletCtx?.refreshSidebar?.();
+          return;
+        }
+      }
+      setGroup((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...(data.name !== undefined ? { name: data.name } : {}),
+              ...(data.username !== undefined ? { username: data.username } : {}),
+              ...(data.description !== undefined ? { description: data.description } : {}),
+              ...(data.photoURL !== undefined ? { photoURL: data.photoURL } : {}),
+              ...(data.isBanned !== undefined ? { isBanned: data.isBanned } : {}),
+              ...(data.isPrivate !== undefined ? { isPrivate: data.isPrivate } : {}),
+              ...(data.allowMemberMessages !== undefined ? { allowMemberMessages: data.allowMemberMessages } : {}),
+              ...(data.allowMemberInvites !== undefined ? { allowMemberInvites: data.allowMemberInvites } : {}),
+              ...(data.updatedAt !== undefined ? { updatedAt: data.updatedAt } : {}),
+            }
+          : prev
+      );
+      outletCtx?.refreshSidebar?.();
+    });
+    const unsubCallbackAnswer = subscribeWs('bot:callback_answer', (payload) => {
+      const data = payload as { text?: string; show_alert?: boolean };
+      if (data?.text) {
+        showToast(data.text, 'info');
+      }
+    });
     return () => {
       unsub1();
       unsub2();
+      unsub2b();
       unsub3();
       unsub4();
       unsub5();
+      unsub6();
+      unsubCallbackAnswer();
     };
-  }, [groupId, subscribeWs, user?.uid, navigate, showToast, outletCtx]);
+  }, [groupId, group?.ownerId, group?.name, subscribeWs, user?.uid, navigate, showToast, outletCtx]);
 
   // Serverless / HTTP polling fallback when WebSocket is inactive
   useEffect(() => {
@@ -262,14 +346,23 @@ export function GroupChatPage() {
         );
         setGroup((prev) => (prev ? { ...prev, ...res.group } : res.group));
         setMessages((prev) => {
-          if (prev.length <= res.messages.length) return res.messages;
-          const freshIds = new Set(res.messages.map((m) => m.messageId));
-          const minFreshTs = res.messages[0]?.createdAt ?? Infinity;
-          const older = prev.filter((m) => !freshIds.has(m.messageId) && m.createdAt < minFreshTs);
-          return [...older, ...res.messages];
+          const fresh = res.messages.filter((m) => !m.deletedAt);
+          if (prev.length <= fresh.length) return fresh;
+          const freshIds = new Set(fresh.map((m) => m.messageId));
+          const minFreshTs = fresh[0]?.createdAt ?? Infinity;
+          const older = prev.filter((m) => !m.deletedAt && !freshIds.has(m.messageId) && m.createdAt < minFreshTs);
+          return [...older, ...fresh];
         });
-      } catch {
-        // silent background sync
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+          setGroup(null);
+          setMessages([]);
+          setBannedModal({
+            entityId: String(err.details?.entityId || groupId),
+            entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+          });
+          outletCtx?.refreshSidebar?.();
+        }
       } finally {
         inFlight = false;
       }
@@ -278,7 +371,7 @@ export function GroupChatPage() {
       void poll();
     }, 2500);
     return () => clearInterval(timer);
-  }, [wsConnected, groupId, searchOpen]);
+  }, [wsConnected, groupId, searchOpen, outletCtx]);
 
   useEffect(() => {
     if (!loading && feedRef.current) {
@@ -400,6 +493,48 @@ export function GroupChatPage() {
     }
   };
 
+  const sendDirectGroupCommand = useCallback(
+    async (rawText: string) => {
+      if (!groupId || !rawText.trim() || sending || group?.isBanned) return;
+      setSending(true);
+      try {
+        const msgPayload = {
+          type: 'text' as const,
+          text: rawText.trim(),
+          replyToId: null,
+        };
+        let res: { message: GroupMessage };
+        try {
+          res = await apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages`, {
+            method: 'POST',
+            body: JSON.stringify(msgPayload),
+          });
+        } catch (err) {
+          if (
+            err instanceof ApiError &&
+            (err.code === 'PROXY_FORBIDDEN' || err.code === 'PROXY_ERROR' || err.status >= 502)
+          ) {
+            res = await sendWsRequest<{ ok: true; message: GroupMessage }>('group:send', {
+              groupId,
+              ...msgPayload,
+            });
+          } else {
+            throw err;
+          }
+        }
+        setMessages((prev) =>
+          prev.some((m) => m.messageId === res.message.messageId) ? prev : [...prev, res.message]
+        );
+        outletCtx?.refreshSidebar?.();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not send command', 'error');
+      } finally {
+        setSending(false);
+      }
+    },
+    [groupId, sending, group?.isBanned, outletCtx, showToast]
+  );
+
   const sendCameraPhoto = useCallback(
     async (file: File) => {
       if (!groupId) return;
@@ -448,6 +583,7 @@ export function GroupChatPage() {
     [groupId, text, replyTo, sendWsRequest, outletCtx, showToast]
   );
 
+  const isBannedEntity = Boolean(group?.isBanned);
   const isGroupOwner = group?.ownerId === user?.uid;
   const isAdmin = isGroupOwner || group?.myRole === 'admin';
   const pinnedMsg = useMemo(
@@ -475,11 +611,13 @@ export function GroupChatPage() {
   );
   const isSelectionMode = selectedMessages.length > 0;
   const canEditSelected =
+    !isBannedEntity &&
     selectedMessages.length === 1 &&
     selectedMessages[0].senderId === user?.uid &&
     selectedMessages[0].type === 'text';
   const canCopySelected = selectedMessages.some((m) => Boolean(m.text));
   const canDeleteSelected =
+    !isBannedEntity &&
     selectedMessages.length > 0 &&
     selectedMessages.every((m) => m.senderId === user?.uid || isAdmin);
 
@@ -492,6 +630,8 @@ export function GroupChatPage() {
           apiFetch(`/api/groups/${groupId}/messages/${m.messageId}`, { method: 'DELETE' })
         )
       );
+      const removedIds = new Set(selectedMessages.map((m) => m.messageId));
+      setMessages((prev) => prev.filter((m) => !removedIds.has(m.messageId)));
       setSelectedMsgIds([]);
       outletCtx?.refreshSidebar?.();
       showToast(
@@ -519,6 +659,24 @@ export function GroupChatPage() {
       // ignore
     }
   };
+
+  if (bannedModal) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+        <BannedEntityModal
+          open={true}
+          entityType="group"
+          entityId={bannedModal.entityId || groupId || ''}
+          entityName={bannedModal.entityName}
+          onLeft={() => {
+            outletCtx?.refreshSidebar?.();
+            navigate('/app');
+          }}
+          onClose={() => navigate('/app')}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-950">
@@ -619,6 +777,7 @@ export function GroupChatPage() {
                 name={group.name}
                 isOfficial={group.isOfficial}
                 isVerified={group.isVerified}
+                isBanned={Boolean(group.isBanned)}
                 badgeSize={14}
                 className="justify-center"
                 nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
@@ -707,7 +866,7 @@ export function GroupChatPage() {
                   <span>{group.isPrivate ? 'Copy Invite Link' : 'Share Link'}</span>
                 </button>
               )}
-              {isAdmin && (
+              {isAdmin && !isBannedEntity && (
                 <button
                   onClick={() => {
                     setHeaderMenuOpen(false);
@@ -806,7 +965,7 @@ export function GroupChatPage() {
               <strong>Pinned:</strong> {getPhotoSummaryText(pinnedMsg, 'Photo')}
             </span>
           </div>
-          {isAdmin && (
+          {isAdmin && !isBannedEntity && (
             <button
               onClick={() =>
                 void apiFetch(`/api/groups/${groupId}/pin`, {
@@ -878,9 +1037,11 @@ export function GroupChatPage() {
             ))}
           </div>
         ) : (
-          messages.map((m, idx) => {
-            const prevMsg = idx > 0 ? messages[idx - 1] : null;
-            const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
+          messages
+            .filter((m) => !m.deletedAt && m.text !== 'This message was deleted.')
+            .map((m, idx, list) => {
+            const prevMsg = idx > 0 ? list[idx - 1] : null;
+            const nextMsg = idx < list.length - 1 ? list[idx + 1] : null;
             const showDateDivider = !prevMsg || !isSameCalendarDay(prevMsg.createdAt, m.createdAt);
             const nextStartsNewDay = !nextMsg || !isSameCalendarDay(m.createdAt, nextMsg.createdAt);
             const gapClass = showDateDivider
@@ -930,7 +1091,7 @@ export function GroupChatPage() {
               <React.Fragment key={m.messageId}>
                 {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(m.createdAt)} />}
                 <SwipeToReplyRow
-                  disabled={Boolean(m.deletedAt) || isSelectionMode}
+                  disabled={Boolean(m.deletedAt) || isSelectionMode || isBannedEntity}
                   onReply={() => {
                     setEditingMsg(null);
                     setReplyTo(m);
@@ -939,7 +1100,7 @@ export function GroupChatPage() {
                   }}
                 >
                   <div
-                    {...getItemProps(m.messageId, !m.deletedAt)}
+                    {...getItemProps(m.messageId, !m.deletedAt && !isBannedEntity)}
                     onClick={(e) => {
                       if (m.deletedAt || isSelectionMode) return;
                       const target = e.target as HTMLElement | null;
@@ -981,27 +1142,40 @@ export function GroupChatPage() {
                     )}
                     {!isMine && (
                       isLastInGroup ? (
-                        <Link to={`/u/${m.sender?.username || m.senderId}`} className="shrink-0 self-end">
-                          <Avatar
-                            src={m.sender?.photoURL}
-                            name={m.sender?.displayName || 'User'}
-                            size="xs"
-                            storyCount={m.sender?.storyCount}
-                            hasUnviewedStories={m.sender?.hasUnviewedStories}
-                          />
-                        </Link>
+                        m.sender?.isDeleted ? (
+                          <div className="shrink-0 self-end">
+                            <Avatar
+                              src=""
+                              name="Deleted User"
+                              size="xs"
+                              isDeleted
+                            />
+                          </div>
+                        ) : (
+                          <Link to={`/u/${m.sender?.username || m.senderId}`} className="shrink-0 self-end">
+                            <Avatar
+                              src={m.sender?.photoURL}
+                              name={m.sender?.displayName || 'User'}
+                              size="xs"
+                              storyCount={m.sender?.storyCount}
+                              hasUnviewedStories={m.sender?.hasUnviewedStories}
+                            />
+                          </Link>
+                        )
                       ) : (
                         <span className="w-7 shrink-0" aria-hidden="true" />
                       )
                     )}
-                    <div className={`relative max-w-[80%] sm:max-w-[65%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                    <div className={`relative min-w-0 max-w-[80%] sm:max-w-[65%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                       <div
                         data-msg-bubble-id={m.messageId}
-                        className={`relative w-fit max-w-full rounded-[18px] text-[14.5px] leading-[1.35] shadow-2xs transition-all duration-300 ${
+                        className={`relative min-w-0 w-fit max-w-full rounded-[18px] text-[14.5px] leading-[1.35] shadow-2xs transition-all duration-300 ${
                           hasPhotos
-                            ? isPurePhotoBubble && isMine && !m.replyTo && !m.forwardedFrom
-                              ? 'p-0.5'
-                              : 'p-1'
+                            ? isPurePhotoBubble && !m.replyTo && !m.forwardedFrom
+                              ? isMine
+                                ? 'p-0.5'
+                                : 'p-1'
+                              : 'p-1 min-w-[160px]'
                             : 'px-3 py-1.5'
                         } ${
                           isSelected ? 'ring-2 ring-sky-500 ' : isHighlighted ? 'ring-2 ring-sky-400 scale-[1.01] ' : ''
@@ -1029,19 +1203,29 @@ export function GroupChatPage() {
                           </svg>
                         )}
                         {!isMine && isFirstInGroup && !m.deletedAt && (
-                          <Link
-                            to={`/u/${m.sender?.username || m.senderId}`}
-                            className={`block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-0.5 hover:underline ${
-                              hasPhotos ? 'px-2 pt-1' : ''
-                            }`}
-                          >
-                            {m.sender?.displayName || 'Member'}
-                          </Link>
+                          m.sender?.isDeleted ? (
+                            <span
+                              className={`block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-0.5 ${
+                                hasPhotos ? 'w-0 min-w-full px-2 pt-1 truncate' : ''
+                              }`}
+                            >
+                              Deleted User
+                            </span>
+                          ) : (
+                            <Link
+                              to={`/u/${m.sender?.username || m.senderId}`}
+                              className={`block text-xs font-semibold text-sky-600 dark:text-sky-400 mb-0.5 hover:underline ${
+                                hasPhotos ? 'w-0 min-w-full px-2 pt-1 truncate' : ''
+                              }`}
+                            >
+                              {m.sender?.displayName || 'Member'}
+                            </Link>
+                          )
                         )}
 
                         {m.forwardedFrom && !m.deletedAt && (
                           <p
-                            className={`text-[11px] mb-1 ${hasPhotos ? 'px-2 pt-0.5' : ''} ${
+                            className={`text-[11px] mb-1 ${hasPhotos ? 'w-0 min-w-full px-2 pt-0.5 truncate' : ''} ${
                               isMine ? 'text-sky-100' : 'text-sky-600 dark:text-sky-400'
                             }`}
                           >
@@ -1056,7 +1240,7 @@ export function GroupChatPage() {
                               e.stopPropagation();
                               scrollToMessage(m.replyTo!.messageId);
                             }}
-                            className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs border-l-2 transition-colors ${
+                            className={`${hasPhotos ? 'w-0 min-w-full' : 'w-full'} text-left mb-1.5 px-2.5 py-1.5 rounded-xl text-xs border-l-2 transition-colors ${
                               isMine
                                 ? 'bg-sky-700/60 hover:bg-sky-700/80 text-sky-50 border-sky-200/80'
                                 : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700/80 border-sky-500'
@@ -1080,7 +1264,7 @@ export function GroupChatPage() {
                         {m.text && (
                           <div
                             className={`flow-root ${
-                              hasPhotos ? 'px-2 py-1' : ''
+                              hasPhotos ? 'w-0 min-w-full px-2 py-1' : ''
                             }`}
                           >
                             <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
@@ -1089,6 +1273,12 @@ export function GroupChatPage() {
                               ) : (
                                 <MentionText
                                   text={m.text}
+                                  isOutgoing={isMine}
+                                  onCommandClick={
+                                    !isBannedEntity
+                                      ? (cmd) => void sendDirectGroupCommand(cmd)
+                                      : undefined
+                                  }
                                   linkClassName={
                                     isMine
                                       ? 'font-semibold underline decoration-sky-200/80 underline-offset-2 hover:text-sky-100'
@@ -1115,7 +1305,7 @@ export function GroupChatPage() {
                         ) : !m.text ? (
                           <p
                             className={`mt-1 text-[10.5px] text-right tabular-nums ${
-                              hasPhotos ? 'px-2 pb-1' : ''
+                              hasPhotos ? 'w-0 min-w-full px-2 pb-1' : ''
                             } ${isMine ? 'text-sky-100/85' : 'text-slate-400'}`}
                           >
                             {m.editedAt ? 'edited · ' : ''}
@@ -1124,6 +1314,24 @@ export function GroupChatPage() {
                         ) : null}
                       </div>
 
+                      {m.replyMarkup && 'inline_keyboard' in m.replyMarkup && !m.deletedAt && (
+                        <InlineKeyboardView
+                          markup={m.replyMarkup}
+                          isMine={isMine}
+                          onCallback={async (data) => {
+                            if (!groupId) return;
+                            try {
+                              await apiFetch(`/api/groups/${groupId}/messages/${m.messageId}/callback`, {
+                                method: 'POST',
+                                body: JSON.stringify({ data }),
+                              });
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Button action failed', 'error');
+                            }
+                          }}
+                        />
+                      )}
+
                       {Object.keys(m.reactions).length > 0 && (
                         <div className={`mt-1 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
                           {Object.entries(m.reactions).map(([em, uids]) => {
@@ -1131,7 +1339,8 @@ export function GroupChatPage() {
                             return (
                               <button
                                 key={em}
-                                onClick={() =>
+                                onClick={() => {
+                                  if (isBannedEntity) return;
                                   void apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages/${m.messageId}/react`, {
                                     method: 'POST',
                                     body: JSON.stringify({ emoji: em }),
@@ -1141,8 +1350,8 @@ export function GroupChatPage() {
                                         prev.map((item) => (item.messageId === res.message.messageId ? res.message : item))
                                       );
                                     }
-                                  })
-                                }
+                                  });
+                                }}
                                 className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
                                   active
                                     ? 'bg-sky-100 dark:bg-sky-950 ring-1 ring-sky-400/60 text-sky-700 dark:text-sky-300'
@@ -1175,52 +1384,73 @@ export function GroupChatPage() {
         )}
       </div>
 
-      <StagedPhotosBar
-        photos={stagedPhotos}
-        uploadProgress={uploadProgress}
-        errorText={uploadErr}
-        onAddFiles={(files) => stageImageFiles(files)}
-        onRemovePhoto={removeStagedPhoto}
-        onClearAll={clearStagedPhotos}
-      />
+      {isBannedEntity ? (
+        <div className="shrink-0 px-4 py-3 bg-red-50/95 dark:bg-red-950/60 backdrop-blur-xl border-t border-red-200 dark:border-red-900/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+            <Ban className="w-4 h-4 shrink-0" />
+            <span>This group is banned for violating ChatBoat&apos;s Terms of Service.</span>
+          </div>
+          {isGroupOwner && (
+            <button
+              type="button"
+              onClick={() => setDeleteConfirm(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete Group</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <StagedPhotosBar
+            photos={stagedPhotos}
+            uploadProgress={uploadProgress}
+            errorText={uploadErr}
+            onAddFiles={(files) => stageImageFiles(files)}
+            onRemovePhoto={removeStagedPhoto}
+            onClearAll={clearStagedPhotos}
+          />
 
-      {(replyTo || editingMsg) && (
-        <IosReplyEditBanner
-          title={
-            editingMsg
-              ? 'Edit Message'
-              : `Reply to ${replyTo?.sender?.displayName || 'Member'}`
-          }
-          preview={editingMsg ? editingMsg.text : getPhotoSummaryText(replyTo || {}, 'Photo')}
-          onCancel={() => {
-            setReplyTo(null);
-            setEditingMsg(null);
-            if (editingMsg) setText('');
-          }}
-        />
+          {(replyTo || editingMsg) && (
+            <IosReplyEditBanner
+              title={
+                editingMsg
+                  ? 'Edit Message'
+                  : `Reply to ${replyTo?.sender?.displayName || 'Member'}`
+              }
+              preview={editingMsg ? editingMsg.text : getPhotoSummaryText(replyTo || {}, 'Photo')}
+              onCancel={() => {
+                setReplyTo(null);
+                setEditingMsg(null);
+                if (editingMsg) setText('');
+              }}
+            />
+          )}
+
+          <IosMessageComposer
+            inputRef={composerInputRef}
+            value={text}
+            onChange={(val) => {
+              setText(val);
+              if (groupId) sendTyping('group', groupId, val.length > 0);
+            }}
+            onSubmit={handleSend}
+            onAttachFiles={(files) => stageImageFiles(files)}
+            onOpenCamera={() => setCameraOpen(true)}
+            placeholder={
+              editingMsg
+                ? 'Edit message'
+                : stagedPhotos.length > 0
+                  ? 'Add a caption...'
+                  : 'Message'
+            }
+            disabled={sending}
+            canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
+            isEditing={Boolean(editingMsg)}
+          />
+        </>
       )}
-
-      <IosMessageComposer
-        inputRef={composerInputRef}
-        value={text}
-        onChange={(val) => {
-          setText(val);
-          if (groupId) sendTyping('group', groupId, val.length > 0);
-        }}
-        onSubmit={handleSend}
-        onAttachFiles={(files) => stageImageFiles(files)}
-        onOpenCamera={() => setCameraOpen(true)}
-        placeholder={
-          editingMsg
-            ? 'Edit message'
-            : stagedPhotos.length > 0
-              ? 'Add a caption...'
-              : 'Message'
-        }
-        disabled={sending}
-        canSend={Boolean(text.trim() || stagedPhotos.length > 0)}
-        isEditing={Boolean(editingMsg)}
-      />
 
       {(() => {
         const activeMenuMsg = activeMenu
@@ -1228,8 +1458,9 @@ export function GroupChatPage() {
           : null;
         if (!activeMenu || !activeMenuMsg || isSelectionMode) return null;
         const menuIsMine = activeMenuMsg.senderId === user?.uid;
-        const menuActions: OverlayMenuAction[] = [
-          {
+        const menuActions: OverlayMenuAction[] = [];
+        if (!isBannedEntity) {
+          menuActions.push({
             id: 'reply',
             label: 'Reply',
             icon: <Reply className="w-3.5 h-3.5" />,
@@ -1237,8 +1468,8 @@ export function GroupChatPage() {
               setReplyTo(activeMenuMsg);
               setTimeout(() => composerInputRef.current?.focus(), 0);
             },
-          },
-        ];
+          });
+        }
         if (activeMenuMsg.text) {
           menuActions.push({
             id: 'copy',
@@ -1251,13 +1482,15 @@ export function GroupChatPage() {
             },
           });
         }
-        menuActions.push({
-          id: 'forward',
-          label: 'Forward',
-          icon: <Forward className="w-3.5 h-3.5" />,
-          onClick: () => setForwardMsg(activeMenuMsg),
-        });
-        if (isAdmin) {
+        if (!isBannedEntity) {
+          menuActions.push({
+            id: 'forward',
+            label: 'Forward',
+            icon: <Forward className="w-3.5 h-3.5" />,
+            onClick: () => setForwardMsg(activeMenuMsg),
+          });
+        }
+        if (isAdmin && !isBannedEntity) {
           menuActions.push({
             id: 'pin',
             label: 'Pin message',
@@ -1270,7 +1503,7 @@ export function GroupChatPage() {
             },
           });
         }
-        if (menuIsMine && activeMenuMsg.type === 'text') {
+        if (!isBannedEntity && menuIsMine && activeMenuMsg.type === 'text') {
           menuActions.push({
             id: 'edit',
             label: 'Edit',
@@ -1282,17 +1515,22 @@ export function GroupChatPage() {
             },
           });
         }
-        if (menuIsMine || isAdmin) {
+        if (!isBannedEntity && (menuIsMine || isAdmin)) {
           menuActions.push({
             id: 'delete',
             label: 'Delete',
             icon: <Trash2 className="w-3.5 h-3.5" />,
             destructive: true,
             onClick: () => {
-              void apiFetch(`/api/groups/${groupId}/messages/${activeMenuMsg.messageId}`, { method: 'DELETE' });
+              const targetId = activeMenuMsg.messageId;
+              void apiFetch(`/api/groups/${groupId}/messages/${targetId}`, { method: 'DELETE' }).then(() => {
+                setMessages((prev) => prev.filter((m) => m.messageId !== targetId));
+                outletCtx?.refreshSidebar?.();
+              });
             },
           });
         }
+        if (menuActions.length === 0) return null;
         const selectedEmoji = user
           ? Object.entries(activeMenuMsg.reactions || {}).find(([, uids]) => uids.includes(user.uid))?.[0] || null
           : null;
@@ -1302,7 +1540,7 @@ export function GroupChatPage() {
             open={true}
             anchorRect={activeMenu.anchorRect}
             align={menuIsMine ? 'right' : 'left'}
-            emojis={QUICK_EMOJIS}
+            emojis={isBannedEntity ? undefined : QUICK_EMOJIS}
             selectedEmoji={selectedEmoji}
             onSelectEmoji={(em) => {
               void apiFetch<{ message: GroupMessage }>(`/api/groups/${groupId}/messages/${activeMenuMsg.messageId}/react`, {

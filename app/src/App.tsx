@@ -23,11 +23,13 @@ import { ChannelInfoPage } from './pages/ChannelInfoPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AdminUsersPage } from './pages/AdminUsersPage';
+import { AdminBotsPage } from './pages/AdminBotsPage';
 import { AdminNumbersPage } from './pages/AdminNumbersPage';
 import { AdminGroupsPage } from './pages/AdminGroupsPage';
 import { AdminChannelsPage } from './pages/AdminChannelsPage';
 import { AdminReportsPage } from './pages/AdminReportsPage';
 import { AdminAuditLogPage } from './pages/AdminAuditLogPage';
+import { BotDocsPage } from './pages/BotDocsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 function LoadingScreen() {
@@ -112,12 +114,15 @@ export default function App() {
                   </RequireAuth>
                 }
               />
+              <Route path="/docs" element={<BotDocsPage />} />
+              <Route path="/docs/bots" element={<BotDocsPage />} />
 
               {/* Shareable Public Routes (renders AppShell when authenticated, clean header when guest) */}
               <Route element={<PublicOrAppShell />}>
                 <Route path="/search" element={<SearchRouteElement />} />
                 <Route path="/u/:username" element={<UserProfilePage />} />
                 <Route path="/b/:username" element={<UserProfilePage />} />
+                <Route path="/bot/:username" element={<UserProfilePage />} />
                 <Route path="/users/:uid" element={<UserProfilePage />} />
                 <Route path="/c/:username" element={<ChannelPage />} />
                 <Route path="/c/:username/info" element={<ChannelInfoPage />} />
@@ -147,6 +152,7 @@ export default function App() {
                 {/* Owner Admin Console */}
                 <Route path="/admin" element={<AdminDashboardPage />} />
                 <Route path="/admin/users" element={<AdminUsersPage />} />
+                <Route path="/admin/bots" element={<AdminBotsPage />} />
                 <Route path="/admin/numbers" element={<AdminNumbersPage />} />
                 <Route path="/admin/groups" element={<AdminGroupsPage />} />
                 <Route path="/admin/channels" element={<AdminChannelsPage />} />

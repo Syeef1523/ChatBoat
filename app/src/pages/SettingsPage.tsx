@@ -147,7 +147,7 @@ export function SettingsPage() {
           const targets: Array<{ id: string; label: string; kind: 'chat' | 'group' | 'channel' }> = [
             ...cRes.chats.map((c) => ({
               id: c.chatId,
-              label: c.otherUser?.displayName || `@${c.otherUser?.username || 'chat'}`,
+              label: c.otherUser?.isDeleted ? 'Deleted User' : (c.otherUser?.displayName || `@${c.otherUser?.username || 'chat'}`),
               kind: 'chat' as const,
             })),
             ...gRes.groups.map((g) => ({
@@ -561,7 +561,7 @@ export function SettingsPage() {
                     setSavingProfile(true);
                     try {
                       const payload: Record<string, unknown> = { displayName, bio, photoURL };
-                      if (user.isOwner && usernameInput.trim().toLowerCase() !== user.usernameLowercase) {
+                      if (usernameInput.trim().toLowerCase() !== user.usernameLowercase) {
                         payload.username = usernameInput.trim();
                       }
                       await updateMe(payload, 'Profile updated!');
@@ -605,19 +605,19 @@ export function SettingsPage() {
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-sm font-medium">Username</label>
                       <span className="text-xs text-slate-400">
-                        {user.isOwner ? 'Owner privilege: 4–32 chars (A–Z, 0–9, _)' : 'Fixed 6-character username'}
+                        {user.isOwner ? 'Owner privilege: 4–32 chars (A–Z, 0–9, _)' : '6 characters (A–Z, 0–9, _)'}
                       </span>
                     </div>
                     <div className="relative">
                       <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-sm">@</span>
                       <input
                         type="text"
+                        required
                         value={usernameInput}
-                        disabled={!user.isOwner}
                         minLength={user.isOwner ? 4 : 6}
                         maxLength={user.isOwner ? 32 : 6}
                         onChange={(e) => setUsernameInput(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
-                        className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono disabled:opacity-60"
+                        className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
                       />
                     </div>
                   </div>

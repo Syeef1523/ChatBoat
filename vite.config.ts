@@ -16,6 +16,8 @@ export default defineConfig(() => {
         'node:os': path.resolve(__dirname, 'src/lib/shims/nodeOs.ts'),
         'node:path': path.resolve(__dirname, 'src/lib/shims/nodePath.ts'),
         'node:crypto': path.resolve(__dirname, 'src/lib/shims/nodeCrypto.ts'),
+        'node:net': path.resolve(__dirname, 'src/lib/shims/nodeNet.ts'),
+        'node:dns/promises': path.resolve(__dirname, 'src/lib/shims/nodeDnsPromises.ts'),
       },
     },
     server: {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, AtSign, Ban, Camera, Copy, Edit3, Flag, Hash, Info, Loader2, MessageSquare, Phone, Plus, Share2, X } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadImageWithProgress } from '../lib/api';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
@@ -13,6 +13,8 @@ import { StoryComposerModal, StoryRingAvatar, StoryViewerModal } from '../compon
 
 export function UserProfilePage() {
   const { username, uid } = useParams<{ username?: string; uid?: string }>();
+  const [searchParams] = useSearchParams();
+  const startParam = (searchParams.get('start') || '').trim();
   const navigate = useNavigate();
   const { user: currentUser, wsConnected, subscribeWs } = useAuth();
   const { showToast } = useToast();
@@ -30,8 +32,8 @@ export function UserProfilePage() {
   // Owner-only Bot Edit State
   const [editBotOpen, setEditBotOpen] = useState(false);
   const [botDisplayName, setBotDisplayName] = useState('');
-  const [botUsername, setBotUsername] = useState('');
   const [botBio, setBotBio] = useState('');
+  const [botDescription, setBotDescription] = useState('');
   const [botPhotoURL, setBotPhotoURL] = useState('');
   const [botPhotoPct, setBotPhotoPct] = useState<number | null>(null);
   const [savingBot, setSavingBot] = useState(false);
@@ -44,8 +46,8 @@ export function UserProfilePage() {
         setProfile(res.user);
         setIsBlockedByMe(res.isBlockedByMe);
         setBotDisplayName(res.user.displayName);
-        setBotUsername(res.user.username);
         setBotBio(res.user.bio || '');
+        setBotDescription(res.user.botDescription || '');
         setBotPhotoURL(res.user.photoURL || '');
       })
       .catch(() => setProfile(null))
@@ -76,8 +78,8 @@ export function UserProfilePage() {
       if (data.user.uid === profile.uid) {
         setProfile(data.user);
         setBotDisplayName(data.user.displayName);
-        setBotUsername(data.user.username);
         setBotBio(data.user.bio || '');
+        setBotDescription(data.user.botDescription || '');
         setBotPhotoURL(data.user.photoURL || '');
       }
     });
@@ -130,7 +132,11 @@ export function UserProfilePage() {
         method: 'POST',
         body: JSON.stringify({ targetUid: profile.uid }),
       });
-      navigate(`/chats/${res.chat.chatId}`);
+      const targetUrl =
+        profile.isBot && startParam
+          ? `/chats/${res.chat.chatId}?start=${encodeURIComponent(startParam)}`
+          : `/chats/${res.chat.chatId}`;
+      navigate(targetUrl);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cannot start chat', 'error');
     } finally {
@@ -177,15 +183,15 @@ export function UserProfilePage() {
         method: 'PATCH',
         body: JSON.stringify({
           displayName: botDisplayName.trim(),
-          username: botUsername.trim().replace(/^@/, ''),
           bio: botBio,
+          botDescription: profile.isNonRepliable ? undefined : botDescription,
           photoURL: botPhotoURL,
         }),
       });
       setProfile(res.publicUser);
       setBotDisplayName(res.publicUser.displayName);
-      setBotUsername(res.publicUser.username);
       setBotBio(res.publicUser.bio || '');
+      setBotDescription(res.publicUser.botDescription || '');
       setBotPhotoURL(res.publicUser.photoURL || '');
       setEditBotOpen(false);
       outletCtx?.refreshSidebar?.();
@@ -229,6 +235,19 @@ export function UserProfilePage() {
       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
         <h2 className="text-lg font-bold">Profile not found</h2>
         <p className="mt-1 text-sm text-slate-500">This user does not exist or their username changed.</p>
+        <button onClick={() => navigate(-1)} className="mt-4 px-4 py-2 rounded-xl bg-sky-600 text-white text-sm">
+          Go Back
+        </button>
+      </div>
+    );
+  }
+
+  if (profile.isDeleted) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+        <Avatar src="" name="Deleted User" size="xl" isDeleted />
+        <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-white">Deleted User</h2>
+        <p className="mt-1 text-sm text-slate-500">This account has been deleted.</p>
         <button onClick={() => navigate(-1)} className="mt-4 px-4 py-2 rounded-xl bg-sky-600 text-white text-sm">
           Go Back
         </button>
@@ -284,12 +303,12 @@ export function UserProfilePage() {
                   hasStories
                   storyCount={profileStories.length || profile.storyCount || 0}
                   hasUnviewed={hasUnviewedStories}
-                  isOnline={profile.isOnline}
+                  isOnline={!profile.isBot && profile.isOnline}
                 />
               </button>
             ) : (
               <div className="inline-flex rounded-full ring-4 ring-white dark:ring-slate-900">
-                <Avatar src={profile.photoURL} name={profile.displayName} size="xl" isOnline={profile.isOnline} />
+                <Avatar src={profile.photoURL} name={profile.displayName} size="xl" isOnline={!profile.isBot && profile.isOnline} />
               </div>
             )}
 
@@ -304,7 +323,7 @@ export function UserProfilePage() {
               />
               <p
                 className={`text-xs sm:text-sm ${
-                  profile.isOnline && !profile.isNonRepliable
+                  profile.isOnline && !profile.isNonRepliable && !profile.isBot
                     ? 'font-medium text-sky-600 dark:text-sky-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
@@ -334,7 +353,7 @@ export function UserProfilePage() {
                     className="min-h-[48px] px-1.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-xs font-semibold leading-tight transition-colors disabled:opacity-50 whitespace-nowrap"
                   >
                     <MessageSquare className="w-4 h-4 shrink-0" />
-                    <span>{startingChat ? 'Opening...' : 'Message'}</span>
+                    <span>{startingChat ? 'Opening...' : profile.isBot ? 'Start Bot' : 'Message'}</span>
                   </button>
                 )}
 
@@ -551,19 +570,6 @@ export function UserProfilePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Bot Username (4–32 chars: A–Z, 0–9, _)</label>
-                <input
-                  type="text"
-                  required
-                  minLength={4}
-                  maxLength={32}
-                  value={botUsername}
-                  onChange={(e) => setBotUsername(e.target.value.replace(/[^A-Za-z0-9_]/g, '').toLowerCase())}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
-                />
-              </div>
-
-              <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1">Bot Bio</label>
                 <textarea
                   rows={3}
@@ -573,6 +579,22 @@ export function UserProfilePage() {
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                 />
               </div>
+
+              {!profile.isNonRepliable && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Welcome Description (&ldquo;What can this bot do?&rdquo;)
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={512}
+                    value={botDescription}
+                    onChange={(e) => setBotDescription(e.target.value)}
+                    placeholder="Shown before starting a chat with this bot"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              )}
 
               <button
                 type="submit"

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
+  Ban,
   Bell,
   BellOff,
   Camera,
@@ -26,7 +27,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch, formatMessageTime, uploadImageWithProgress } from '../lib/api';
+import { ApiError, apiFetch, formatMessageTime, uploadImageWithProgress } from '../lib/api';
 import { formatTelegramDateLabel, isSameCalendarDay } from '../lib/chatUi';
 import { buildShareUrl, copyTextToClipboard, shareOrCopy } from '../lib/share';
 import { useLongPressSelection } from '../lib/useLongPress';
@@ -43,7 +44,7 @@ import {
   type OverlayMenuAction,
   type OverlayMenuAnchorRect,
 } from '../components/MessageOverlayMenu';
-import { ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
+import { BannedEntityModal, ConfirmDialog, ForwardModal, ImageLightbox, ReportModal } from '../components/Modals';
 import { SwipeToReplyRow } from '../components/SwipeToReplyRow';
 import { IosMessageComposer, IosReplyEditBanner } from '../components/TelegramIosBars';
 import {
@@ -128,6 +129,7 @@ export function ChannelPage() {
   const [deletingChannel, setDeletingChannel] = useState(false);
   const [selectedPostIds, setSelectedPostIds] = useState<string[]>([]);
   const [deletingPosts, setDeletingPosts] = useState(false);
+  const [bannedModal, setBannedModal] = useState<{ entityId: string; entityName?: string } | null>(null);
 
   const reportedViewsRef = useRef<Set<string>>(new Set());
   const postInputRef = useRef<HTMLTextAreaElement>(null);
@@ -198,10 +200,17 @@ export function ChannelPage() {
 
   const loadChannel = useCallback(async () => {
     setLoading(true);
+    setBannedModal(null);
     try {
       const chRes = username
         ? await apiFetch<{ channel: Channel }>(`/api/channels/by-username/${username}`)
         : await apiFetch<{ channel: Channel }>(`/api/channels/${channelId}`);
+      if (chRes.channel.isBanned && chRes.channel.ownerId !== user?.uid) {
+        setChannel(null);
+        setPosts([]);
+        setBannedModal({ entityId: chRes.channel.channelId, entityName: chRes.channel.name });
+        return;
+      }
       setChannel(chRes.channel);
       setEditName(chRes.channel.name);
       setEditUsername(chRes.channel.username);
@@ -234,6 +243,15 @@ export function ChannelPage() {
         setSubscribers([]);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+        setChannel(null);
+        setPosts([]);
+        setBannedModal({
+          entityId: String(err.details?.entityId || channelId || ''),
+          entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+        });
+        return;
+      }
       showToast(err instanceof Error ? err.message : 'Channel unavailable', 'error');
     } finally {
       setLoading(false);
@@ -261,7 +279,7 @@ export function ChannelPage() {
 
   // Report unseen channel post views to backend
   useEffect(() => {
-    if (!channel || posts.length === 0) return;
+    if (!channel || channel.isBanned || posts.length === 0) return;
     const unseen = posts.map((p) => p.postId).filter((id) => !reportedViewsRef.current.has(id));
     if (unseen.length === 0) return;
     for (const id of unseen) reportedViewsRef.current.add(id);
@@ -320,9 +338,31 @@ export function ChannelPage() {
         username?: string;
         description?: string;
         photoURL?: string;
+        isOfficial?: boolean;
+        isVerified?: boolean;
+        isBanned?: boolean;
         updatedAt?: number;
       };
       if (data.channelId !== channel.channelId) return;
+      if (data.isBanned === true) {
+        setEditingPost(null);
+        setSelectedPostIds([]);
+        setActivePostMenu(null);
+        setEditMode(false);
+        setCommentReplyTo(null);
+        setForwardPost(null);
+        if (channel.ownerId !== user?.uid) {
+          setChannel(null);
+          setPosts([]);
+          setActiveCommentsPostId(null);
+          setBannedModal({
+            entityId: channel.channelId,
+            entityName: data.name ?? channel.name,
+          });
+          outletCtx?.refreshSidebar?.();
+          return;
+        }
+      }
       setChannel((prev) =>
         prev
           ? {
@@ -331,6 +371,9 @@ export function ChannelPage() {
               ...(data.username !== undefined ? { username: data.username } : {}),
               ...(data.description !== undefined ? { description: data.description } : {}),
               ...(data.photoURL !== undefined ? { photoURL: data.photoURL } : {}),
+              ...(data.isOfficial !== undefined ? { isOfficial: data.isOfficial } : {}),
+              ...(data.isVerified !== undefined ? { isVerified: data.isVerified } : {}),
+              ...(data.isBanned !== undefined ? { isBanned: data.isBanned } : {}),
               ...(data.updatedAt !== undefined ? { updatedAt: data.updatedAt } : {}),
             }
           : prev
@@ -384,7 +427,7 @@ export function ChannelPage() {
       unsub7();
       unsub8();
     };
-  }, [channel?.channelId, activeCommentsPostId, subscribeWs, navigate, showToast, outletCtx]);
+  }, [channel?.channelId, channel?.ownerId, channel?.name, user?.uid, activeCommentsPostId, subscribeWs, navigate, showToast, outletCtx]);
 
   // Serverless / HTTP polling fallback when WebSocket is inactive
   useEffect(() => {
@@ -404,8 +447,17 @@ export function ChannelPage() {
           const older = prev.filter((p) => !freshIds.has(p.postId) && p.createdAt < minFreshTs);
           return [...older, ...res.posts];
         });
-      } catch {
-        // silent background sync
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'ENTITY_BANNED') {
+          setChannel(null);
+          setPosts([]);
+          setActiveCommentsPostId(null);
+          setBannedModal({
+            entityId: String(err.details?.entityId || chId),
+            entityName: typeof err.details?.entityName === 'string' ? err.details.entityName : undefined,
+          });
+          outletCtx?.refreshSidebar?.();
+        }
       } finally {
         inFlight = false;
       }
@@ -414,7 +466,7 @@ export function ChannelPage() {
       void poll();
     }, 4000);
     return () => clearInterval(timer);
-  }, [wsConnected, channel?.channelId]);
+  }, [wsConnected, channel?.channelId, outletCtx]);
 
   const handleChannelPhotoUpload = async (file: File) => {
     if (!channel) return;
@@ -657,8 +709,9 @@ export function ChannelPage() {
     }
   };
 
-  const canPublish = channel?.myRole === 'owner' || channel?.myRole === 'admin';
-  const isOwner = channel?.myRole === 'owner';
+  const isBannedEntity = Boolean(channel?.isBanned);
+  const isOwner = Boolean(channel && (channel.ownerId === user?.uid || channel.myRole === 'owner'));
+  const canPublish = !isBannedEntity && (channel?.myRole === 'owner' || channel?.myRole === 'admin');
   const pinnedPost = useMemo(
     () => posts.find((p) => p.postId === channel?.pinnedPostId) || null,
     [posts, channel?.pinnedPostId]
@@ -710,6 +763,24 @@ export function ChannelPage() {
     return (
       <div className="flex-1 p-6 max-w-3xl mx-auto w-full">
         <div className="h-48 rounded-2xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (bannedModal) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+        <BannedEntityModal
+          open={true}
+          entityType="channel"
+          entityId={bannedModal.entityId || channelId || ''}
+          entityName={bannedModal.entityName}
+          onLeft={() => {
+            outletCtx?.refreshSidebar?.();
+            navigate('/app');
+          }}
+          onClose={() => navigate('/app')}
+        />
       </div>
     );
   }
@@ -825,6 +896,7 @@ export function ChannelPage() {
                 name={channel.name}
                 isOfficial={channel.isOfficial}
                 isVerified={channel.isVerified}
+                isBanned={Boolean(channel.isBanned)}
                 badgeSize={14}
                 className="justify-center"
                 nameClassName="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white leading-tight"
@@ -901,7 +973,7 @@ export function ChannelPage() {
                 <React.Fragment key={post.postId}>
                   {showDateDivider && <TelegramDateDivider label={formatTelegramDateLabel(post.createdAt)} />}
                   <div
-                    {...getItemProps(post.postId, true)}
+                    {...getItemProps(post.postId, !isBannedEntity)}
                     onClick={(e) => {
                       if (isSelectionMode) return;
                       const target = e.target as HTMLElement | null;
@@ -961,6 +1033,7 @@ export function ChannelPage() {
                           name={channel.name}
                           isOfficial={channel.isOfficial}
                           isVerified={channel.isVerified}
+                          isBanned={Boolean(channel.isBanned)}
                           badgeSize={14}
                           nameClassName="text-sm font-semibold text-slate-900 dark:text-white"
                         />
@@ -996,6 +1069,7 @@ export function ChannelPage() {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (isBannedEntity) return;
                                 if (!user) {
                                   navigate('/login');
                                   return;
@@ -1061,7 +1135,24 @@ export function ChannelPage() {
         </div>
 
         {/* Channel Publisher Bar (Owner & Admins ONLY) */}
-        {canPublish ? (
+        {isBannedEntity ? (
+          <div className="shrink-0 px-4 py-3 bg-red-50/95 dark:bg-red-950/60 backdrop-blur-xl border-t border-red-200 dark:border-red-900/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+              <Ban className="w-4 h-4 shrink-0" />
+              <span>This channel is banned for violating ChatBoat&apos;s Terms of Service.</span>
+            </div>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Channel</span>
+              </button>
+            )}
+          </div>
+        ) : canPublish ? (
           <div className="shrink-0">
             <StagedPhotosBar
               photos={stagedPhotos}
@@ -1180,6 +1271,7 @@ export function ChannelPage() {
                   name={channel.name}
                   isOfficial={channel.isOfficial}
                   isVerified={channel.isVerified}
+                  isBanned={Boolean(channel.isBanned)}
                   badgeSize={16}
                   className="justify-center"
                   nameClassName="text-base font-bold"
@@ -1359,7 +1451,7 @@ export function ChannelPage() {
               </div>
             )}
 
-            {isOwner && (
+            {isOwner && !isBannedEntity && (
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
                 <h4 className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
                   <Shield className="w-3.5 h-3.5" /> Channel Administrators
@@ -1500,7 +1592,7 @@ export function ChannelPage() {
             },
           });
         }
-        if (user) {
+        if (user && !isBannedEntity) {
           menuActions.push({
             id: 'forward',
             label: 'Forward',
@@ -1559,7 +1651,7 @@ export function ChannelPage() {
             open={true}
             anchorRect={activePostMenu.anchorRect}
             align="left"
-            emojis={user ? CHANNEL_QUICK_EMOJIS : undefined}
+            emojis={user && !isBannedEntity ? CHANNEL_QUICK_EMOJIS : undefined}
             selectedEmoji={selectedEmoji}
             onSelectEmoji={(em) => {
               if (!user) return;
@@ -1636,12 +1728,12 @@ export function ChannelPage() {
                   comments.map((cmt) => {
                     const isCmtHighlighted = highlightedCommentId === cmt.commentId;
                     const canDeleteCmt = Boolean(
-                      user && (cmt.authorId === user.uid || canPublish || user.isOwner)
+                      !isBannedEntity && user && (cmt.authorId === user.uid || canPublish || user.isOwner)
                     );
                     return (
                       <SwipeToReplyRow
                         key={cmt.commentId}
-                        disabled={!user}
+                        disabled={!user || isBannedEntity}
                         onReply={() => {
                           setCommentReplyTo(cmt);
                           setTimeout(() => commentInputRef.current?.focus(), 0);
@@ -1689,7 +1781,7 @@ export function ChannelPage() {
                                 />
                               </Link>
                               <div className="flex items-center gap-0.5 shrink-0">
-                                {user && (
+                                {user && !isBannedEntity && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1747,7 +1839,11 @@ export function ChannelPage() {
               </div>
 
               <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-black/[0.06] dark:border-white/[0.08]">
-                {user ? (
+                {isBannedEntity ? (
+                  <div className="p-3 text-center text-xs text-red-600 dark:text-red-400">
+                    Comments are disabled because this channel is banned.
+                  </div>
+                ) : user ? (
                   <>
                     {commentReplyTo && (
                       <IosReplyEditBanner

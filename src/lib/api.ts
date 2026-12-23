@@ -3,12 +3,14 @@ import { useEffect, useState } from 'react';
 export class ApiError extends Error {
   status: number;
   code?: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -239,7 +241,8 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
     throw new ApiError(
       String(data.error || `Request failed (${res.status})`),
       res.status,
-      data.code ? String(data.code) : undefined
+      data.code ? String(data.code) : undefined,
+      data
     );
   }
 
@@ -272,15 +275,18 @@ export interface UploadedImageResult {
 }
 
 export function useResolvedAssetUrl(url: string): string {
-  const [resolved, setResolved] = useState<string>(() => resolveAssetUrl(url));
+  const [state, setState] = useState<{ url: string; value: string }>(() => ({
+    url,
+    value: resolveAssetUrl(url),
+  }));
 
   useEffect(() => {
     if (!url) {
-      setResolved('');
+      setState({ url: '', value: '' });
       return;
     }
     const baseResolved = resolveAssetUrl(url);
-    setResolved(baseResolved);
+    setState({ url, value: baseResolved });
     if (!url.startsWith('/api/uploads/')) return;
 
     let cancelled = false;
@@ -289,12 +295,12 @@ export function useResolvedAssetUrl(url: string): string {
       const mod = await loadStaticBackend();
       const cached = mod.getCachedStaticAssetUrl(url);
       if (cached) {
-        if (!cancelled) setResolved(cached);
+        if (!cancelled) setState({ url, value: cached });
         return;
       }
       const dataUrl = await mod.resolveStaticAssetUrl(url);
       if (!cancelled && dataUrl) {
-        setResolved(dataUrl);
+        setState({ url, value: dataUrl });
       }
     });
     return () => {
@@ -302,7 +308,8 @@ export function useResolvedAssetUrl(url: string): string {
     };
   }, [url]);
 
-  return resolved;
+  if (!url) return '';
+  return state.url === url ? state.value : resolveAssetUrl(url);
 }
 
 export async function compressImageFile(file: File): Promise<File> {
@@ -443,7 +450,7 @@ export function formatRelativeTime(ts: number): string {
   const d = new Date(ts);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   }
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
@@ -454,7 +461,7 @@ export function formatRelativeTime(ts: number): string {
 }
 
 export function formatMessageTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
 export function getMessageGapClass(

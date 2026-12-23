@@ -48,7 +48,11 @@ export async function detectBackendMode(): Promise<BackendMode> {
   if (!detectModePromise) {
     detectModePromise = (async () => {
       try {
-        const res = await fetch('/api/health', { method: 'GET', cache: 'no-store' });
+        const res = await fetch('/api/health', {
+          method: 'GET',
+          cache: 'no-store',
+          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(5000) : undefined,
+        });
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (res.ok && contentType.includes('application/json')) {
           const data = (await res.json()) as { ok?: boolean; service?: string };
@@ -57,11 +61,15 @@ export async function detectBackendMode(): Promise<BackendMode> {
             return 'server';
           }
         }
+        // Only switch to in-browser static fallback if the host explicitly served an HTML SPA page for /api/health
+        if (res.ok && contentType.includes('text/html')) {
+          runtimeBackendMode = 'static';
+          return 'static';
+        }
       } catch {
-        // No reachable backend server on this static host
+        // Transient failure or startup delay — do NOT permanently latch static mode on a live server
       }
-      runtimeBackendMode = 'static';
-      return 'static';
+      return 'server';
     })().finally(() => {
       detectModePromise = null;
     });
@@ -287,15 +295,14 @@ export function useResolvedAssetUrl(url: string): string {
     }
     const baseResolved = resolveAssetUrl(url);
     setState({ url, value: baseResolved });
-    if (!url.startsWith('/api/uploads/')) return;
+    if (!url.startsWith('/api/uploads/') || runtimeBackendMode !== 'static') return;
 
     let cancelled = false;
-    void detectBackendMode().then(async (mode) => {
-      if (cancelled || mode !== 'static') return;
-      const mod = await loadStaticBackend();
+    void loadStaticBackend().then(async (mod) => {
+      if (cancelled) return;
       const cached = mod.getCachedStaticAssetUrl(url);
       if (cached) {
-        if (!cancelled) setState({ url, value: cached });
+        setState({ url, value: cached });
         return;
       }
       const dataUrl = await mod.resolveStaticAssetUrl(url);
@@ -313,56 +320,80 @@ export function useResolvedAssetUrl(url: string): string {
 }
 
 export async function compressImageFile(file: File): Promise<File> {
-  if (file.type === 'image/gif' || file.size < 300 * 1024) {
+  if (file.type === 'image/gif' || file.size < 250 * 1024) {
     return file;
   }
   return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
+    let settled = false;
+    let objectUrl = '';
+    const finish = (result: File) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
+        }
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(file), 4500);
+    try {
+      objectUrl = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDim = 1280;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            finish(file);
+            return;
           }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(file);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            if (!blob || blob.size >= file.size) {
-              resolve(file);
-              return;
+          const maxDim = 1280;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
             }
-            const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), {
-              type: 'image/jpeg',
-              lastModified: Date.now(),
-            });
-            resolve(compressedFile);
-          },
-          'image/jpeg',
-          0.82
-        );
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(file);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => {
+              if (!blob || blob.size >= file.size) {
+                finish(file);
+                return;
+              }
+              const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), {
+                type: 'image/jpeg',
+                lastModified: Date.now(),
+              });
+              finish(compressedFile);
+            },
+            'image/jpeg',
+            0.8
+          );
+        } catch {
+          finish(file);
+        }
       };
-      img.onerror = () => resolve(file);
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => resolve(file);
-    reader.readAsDataURL(file);
+      img.onerror = () => finish(file);
+      img.src = objectUrl;
+    } catch {
+      finish(file);
+    }
   });
 }
 
@@ -387,6 +418,7 @@ export async function uploadImageWithProgress(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', resolveApiUrl('/api/upload/image'), true);
     xhr.withCredentials = true;
+    xhr.timeout = 45_000;
     const token = getSessionToken();
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -433,6 +465,10 @@ export async function uploadImageWithProgress(
 
     xhr.onerror = () => {
       reject(new ApiError('Network error while uploading image. Please retry.', 0));
+    };
+
+    xhr.ontimeout = () => {
+      reject(new ApiError('Image upload timed out. Please check your connection and retry.', 408));
     };
 
     const formData = new FormData();

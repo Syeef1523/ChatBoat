@@ -1010,7 +1010,7 @@ export function createApiRouter(): Router {
             ...(typeof window === 'undefined' ? { 'User-Agent': 'ChatBoat/1.0' } : {}),
           },
           body: form.toString(),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(5000),
         });
 
         const payload = (await imgbbRes.json()) as {
@@ -1043,22 +1043,30 @@ export function createApiRouter(): Router {
           const ext = EXT_BY_MIME[mime] || (MIME_BY_EXT[extFromName] ? extFromName : 'jpg');
           const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : MIME_BY_EXT[ext] || 'image/jpeg';
           const filename = `${imageId}.${ext}`;
+          let localSaved = false;
           try {
             await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
             await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), req.file.buffer);
+            localSaved = true;
           } catch {
             // /tmp write best-effort in serverless runtimes
           }
-          const rtdbUploadStatus = await pushRtdbUpload(imageId, {
+          const rtdbRecord = {
             ext,
             mimeType: normalizedMime,
             base64: req.file.buffer.toString('base64'),
             sizeBytes: req.file.size,
             createdAt: Date.now(),
-          });
-          if (IS_SERVERLESS && rtdbUploadStatus !== 'ok') {
-            res.status(502).json({ error: 'Could not persist uploaded image to cloud storage. Please retry.' });
-            return;
+          };
+          if (IS_SERVERLESS || !localSaved) {
+            const rtdbUploadStatus = await pushRtdbUpload(imageId, rtdbRecord);
+            if (rtdbUploadStatus !== 'ok') {
+              res.status(502).json({ error: 'Could not persist uploaded image to storage. Please retry.' });
+              return;
+            }
+          } else {
+            // On persistent Node hosting (cPanel), respond immediately and mirror in the background
+            void pushRtdbUpload(imageId, rtdbRecord).catch(() => {});
           }
           url = `/api/uploads/${filename}`;
           thumbUrl = url;

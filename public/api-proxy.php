@@ -110,17 +110,62 @@ if (empty($_SERVER['HTTP_AUTHORIZATION']) && !empty($_SERVER['REDIRECT_HTTP_AUTH
     $headers[] = 'Authorization: ' . $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
 }
 $ct = $_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? '');
-if ($ct !== '') {
+$isMultipart = stripos($ct, 'multipart/form-data') !== false;
+$body = '';
+$postFields = null;
+
+if (!in_array($method, ['GET', 'HEAD'], true)) {
+    $body = file_get_contents('php://input');
+    // PHP empties php://input for multipart/form-data when enable_post_data_reading is On (cPanel default)
+    if ($isMultipart && ($body === '' || $body === false) && (!empty($_POST) || !empty($_FILES))) {
+        $postFields = [];
+        $flattenPost = static function ($data, string $prefix = '') use (&$flattenPost, &$postFields): void {
+            foreach ($data as $k => $v) {
+                $key = $prefix === '' ? (string)$k : $prefix . '[' . $k . ']';
+                if (is_array($v)) {
+                    $flattenPost($v, $key);
+                } else {
+                    $postFields[$key] = (string)$v;
+                }
+            }
+        };
+        $flattenPost($_POST);
+        foreach ($_FILES as $field => $info) {
+            if (!isset($info['tmp_name'])) continue;
+            if (is_array($info['tmp_name'])) {
+                foreach ($info['tmp_name'] as $idx => $tmp) {
+                    if ($tmp !== '' && is_uploaded_file($tmp)) {
+                        $mime = !empty($info['type'][$idx]) ? $info['type'][$idx] : 'application/octet-stream';
+                        $name = !empty($info['name'][$idx]) ? $info['name'][$idx] : 'upload';
+                        $postFields[$field . '[' . $idx . ']'] = new CURLFile($tmp, $mime, $name);
+                    }
+                }
+            } elseif (($info['error'] ?? UPLOAD_ERR_OK) === UPLOAD_ERR_INI_SIZE || ($info['error'] ?? UPLOAD_ERR_OK) === UPLOAD_ERR_FORM_SIZE) {
+                if ($origin !== '') {
+                    header('Access-Control-Allow-Origin: ' . $origin);
+                    header('Vary: Origin');
+                    header('Access-Control-Allow-Credentials: true');
+                }
+                http_response_code(413);
+                header('Content-Type: application/json');
+                echo json_encode(['error' => 'Image is larger than the server PHP upload_max_filesize limit.']);
+                exit;
+            } elseif ($info['tmp_name'] !== '' && is_uploaded_file($info['tmp_name'])) {
+                $mime = !empty($info['type']) ? $info['type'] : 'application/octet-stream';
+                $name = !empty($info['name']) ? $info['name'] : 'upload';
+                $postFields[$field] = new CURLFile($info['tmp_name'], $mime, $name);
+            }
+        }
+    }
+}
+
+if ($ct !== '' && $postFields === null) {
     $headers[] = 'Content-Type: ' . $ct;
 }
+$headers[] = 'Expect:';
 $headers[] = 'Host: chatboat.orgs.bd';
 $headers[] = 'X-Forwarded-Proto: https';
 $headers[] = 'X-Forwarded-For: ' . ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
-
-$body = '';
-if (!in_array($method, ['GET', 'HEAD'], true)) {
-    $body = file_get_contents('php://input');
-}
 
 $ch = curl_init($url);
 curl_setopt_array($ch, [
@@ -134,7 +179,7 @@ curl_setopt_array($ch, [
     CURLOPT_ENCODING       => '',
 ]);
 if (!in_array($method, ['GET', 'HEAD'], true)) {
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields !== null ? $postFields : $body);
 }
 
 $resp = curl_exec($ch);

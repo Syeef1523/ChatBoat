@@ -511,7 +511,7 @@ export function IosMessageComposer({
   value: string;
   onChange: (value: string) => void;
   onSubmit: (e: React.FormEvent) => void;
-  onAttachFiles: (files: FileList) => void;
+  onAttachFiles: (files: FileList | File[]) => void;
   onOpenCamera?: () => void;
   placeholder: string;
   disabled: boolean;
@@ -863,7 +863,10 @@ export function IosMessageComposer({
   };
 
   const openFilePicker = () => {
-    fileInputRef.current?.click();
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
   };
 
   /**
@@ -1388,13 +1391,15 @@ export function IosMessageComposer({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif"
+        accept="image/*"
         multiple
-        className="hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        className="sr-only"
         onChange={(e) => {
-          const files = e.target.files;
-          if (files && files.length > 0) onAttachFiles(files);
+          const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          if (picked.length > 0) onAttachFiles(picked);
         }}
       />
 

@@ -4458,7 +4458,7 @@ function createApiRouter() {
             ...typeof window === "undefined" ? { "User-Agent": "ChatBoat/1.0" } : {}
           },
           body: form.toString(),
-          signal: AbortSignal.timeout(1e4)
+          signal: AbortSignal.timeout(5e3)
         });
         const payload = await imgbbRes.json();
         if (imgbbRes.ok && payload.success && payload.data?.url) {
@@ -4476,21 +4476,29 @@ function createApiRouter() {
           const ext = EXT_BY_MIME2[mime] || (MIME_BY_EXT[extFromName] ? extFromName : "jpg");
           const normalizedMime = mime === "image/jpg" ? "image/jpeg" : MIME_BY_EXT[ext] || "image/jpeg";
           const filename = `${imageId}.${ext}`;
+          let localSaved = false;
           try {
             await fs3.promises.mkdir(UPLOADS_DIR, { recursive: true });
             await fs3.promises.writeFile(path3.join(UPLOADS_DIR, filename), req.file.buffer);
+            localSaved = true;
           } catch {
           }
-          const rtdbUploadStatus = await pushRtdbUpload(imageId, {
+          const rtdbRecord = {
             ext,
             mimeType: normalizedMime,
             base64: req.file.buffer.toString("base64"),
             sizeBytes: req.file.size,
             createdAt: Date.now()
-          });
-          if (IS_SERVERLESS && rtdbUploadStatus !== "ok") {
-            res.status(502).json({ error: "Could not persist uploaded image to cloud storage. Please retry." });
-            return;
+          };
+          if (IS_SERVERLESS || !localSaved) {
+            const rtdbUploadStatus = await pushRtdbUpload(imageId, rtdbRecord);
+            if (rtdbUploadStatus !== "ok") {
+              res.status(502).json({ error: "Could not persist uploaded image to storage. Please retry." });
+              return;
+            }
+          } else {
+            void pushRtdbUpload(imageId, rtdbRecord).catch(() => {
+            });
           }
           url = `/api/uploads/${filename}`;
           thumbUrl = url;

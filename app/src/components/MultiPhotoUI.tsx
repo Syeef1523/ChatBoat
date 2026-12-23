@@ -111,7 +111,7 @@ export function StagedPhotosBar({
   photos: StagedPhoto[];
   uploadProgress: MultiUploadProgress | null;
   errorText?: string;
-  onAddFiles: (files: FileList) => void;
+  onAddFiles: (files: FileList | File[]) => void;
   onRemovePhoto: (id: string) => void;
   onClearAll: () => void;
 }) {
@@ -153,13 +153,14 @@ export function StagedPhotosBar({
               <span className="text-[10px] font-medium mt-0.5">Add</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
+                accept="image/*"
                 multiple
-                className="hidden"
+                tabIndex={-1}
+                className="sr-only"
                 onChange={(e) => {
-                  const files = e.target.files;
-                  if (files && files.length > 0) onAddFiles(files);
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
                   e.target.value = '';
+                  if (picked.length > 0) onAddFiles(picked);
                 }}
               />
             </label>

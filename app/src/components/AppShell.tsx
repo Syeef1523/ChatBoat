@@ -206,14 +206,14 @@ export function AppShell() {
     };
   }, [subscribeWs, loadSidebarData, showToast]);
 
-  // Serverless / HTTP polling fallback when WebSocket is unavailable
+  // HTTP polling fallback when WebSocket is unavailable (e.g. behind PHP reverse proxy)
   useEffect(() => {
     if (wsConnected || !user || user.isBanned) return;
     const timer = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void loadSidebarData();
       }
-    }, 4000);
+    }, 8000);
     return () => clearInterval(timer);
   }, [wsConnected, user, loadSidebarData]);
 

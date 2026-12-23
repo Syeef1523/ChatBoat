@@ -164,9 +164,7 @@ function extractPhoneCandidatesForLogin(rawIdentifier) {
 
 // server/store.ts
 var STORY_TTL_MS = 24 * 60 * 60 * 1e3;
-var IS_SERVERLESS = Boolean(
-  typeof window !== "undefined" || typeof process !== "undefined" && (process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.VERCEL)
-);
+var IS_SERVERLESS = Boolean(typeof window !== "undefined");
 var DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), "chatboat-data") : path.resolve(process.cwd(), "data");
 var DATA_FILE = path.join(DATA_DIR, "chatboat.json");
 var UPLOADS_DIR = path.join(DATA_DIR, "uploads");
@@ -1267,8 +1265,8 @@ import fs2 from "node:fs";
 import net from "node:net";
 import path2 from "node:path";
 import multer from "multer";
-var BOT_TOKEN_FORMAT_RE = /^(\d{8,14}):([A-Za-z0-9]{20,64})$/;
-var BOT_ROUTE_RE = /^\/bot(\d{8,14}:[A-Za-z0-9]{20,64})\/([A-Za-z0-9_]+)\/?$/;
+var BOT_TOKEN_FORMAT_RE = /^(\d{6,16}):([A-Za-z0-9_-]{10,64})$/;
+var BOT_ROUTE_RE = /^\/bot(\d{6,16}:[A-Za-z0-9_-]{10,64})\/([A-Za-z0-9_]+)\/?$/;
 var BOT_USERNAME_RE = /^[A-Za-z0-9_]{6,24}$/;
 var RESERVED_BOT_USERNAMES = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype", "botmother", "cbnoti"]);
 var MAX_BOT_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -3074,7 +3072,6 @@ function getPublicBotApiSpec(origin) {
     version: "1.0.0",
     botMother: "@botmother",
     baseUrl: `${origin}/bot<TOKEN>/<METHOD>`,
-    apiBaseUrl: `${origin}/api/bot<TOKEN>/<METHOD>`,
     tokenFormat: "[bot_id]:[26_letters_using_A-Z,a-z,0-9]",
     deepLinkFormat: `${origin}/b/<bot_username>?start=<payload>`,
     methods: [
@@ -8295,16 +8292,13 @@ Thank you for your patience. Please continue following ChatBoat's Terms of Servi
 }
 
 // server/app.ts
+var BOT_API_PATH_RE = /^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/;
 function createExpressApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use((req, _res, next) => {
-    if (req.url === "/.netlify/functions/api") {
-      req.url = "/api";
-    } else if (req.url.startsWith("/.netlify/functions/api/")) {
-      req.url = `/api${req.url.slice("/.netlify/functions/api".length)}`;
-    } else if (req.url.startsWith("/.netlify/functions/api?")) {
-      req.url = `/api${req.url.slice("/.netlify/functions/api".length)}`;
+    if (/^\/bot\/\d{6,16}:/.test(req.url)) {
+      req.url = req.url.replace(/^\/bot\//, "/bot");
     }
     next();
   });
@@ -8314,8 +8308,12 @@ function createExpressApp() {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Requested-With, X-ChatBoat-Bot-Api-Secret-Token"
+      );
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Max-Age", "86400");
     }
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -8336,15 +8334,30 @@ function createExpressApp() {
   });
   const botApiMiddleware = createBotApiMiddleware({ emitToUser, emitToUsers });
   app.use(async (req, res, next) => {
-    if (/^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
+    if (BOT_API_PATH_RE.test(req.path)) {
       await ensureRtdbReady();
-      await syncLatestFromRtdbIfStale();
+      await syncLatestFromRtdbIfStale(0);
       botApiMiddleware(req, res, next);
       return;
     }
     next();
   });
-  app.use("/api", botApiMiddleware);
+  app.get(["/bot", "/bot/"], (_req, res) => {
+    res.redirect(302, "/docs/bots");
+  });
+  app.get("/bot/:username", (req, res) => {
+    res.redirect(301, `/b/${encodeURIComponent(req.params.username)}`);
+  });
+  app.get(["/api", "/api/"], (_req, res) => {
+    res.json({
+      ok: true,
+      service: "ChatBoat API",
+      health: "/api/health",
+      botApi: "/bot<TOKEN>/<METHOD>",
+      docs: "/docs/bots",
+      status: "online"
+    });
+  });
   app.use(attachAuth);
   app.use("/api", createApiRouter());
   app.use("/api", (_req, res) => {

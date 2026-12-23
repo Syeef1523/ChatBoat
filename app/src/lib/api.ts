@@ -18,85 +18,16 @@ const API_BASE_STORAGE_KEY = 'cb_api_base_url';
 const SESSION_TOKEN_STORAGE_KEY = 'cb_session_token';
 export const DEFAULT_CHATBOAT_BASE_URL = 'https://chatboat.orgs.bd';
 
-type BackendMode = 'unknown' | 'server' | 'static';
+type BackendMode = 'unknown' | 'server';
 let runtimeBackendMode: BackendMode = 'unknown';
-let runtimeFallbackBaseUrl = '';
-let detectModePromise: Promise<BackendMode> | null = null;
-let staticBackendPromise: Promise<typeof import('./staticBackend')> | null = null;
-
-function isAndroidLocalAssetOrigin(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.location.protocol === 'file:' ||
-    window.location.hostname === 'appassets.androidplatform.net' ||
-    window.location.hostname === 'localhost.localdomain'
-  );
-}
-
-function loadStaticBackend() {
-  if (!staticBackendPromise) {
-    staticBackendPromise = import('./staticBackend');
-  }
-  return staticBackendPromise;
-}
 
 export function isStaticHtmlMode(): boolean {
-  return runtimeBackendMode === 'static';
+  return false;
 }
 
 export async function detectBackendMode(): Promise<BackendMode> {
-  if (getApiBaseUrl()) {
-    runtimeBackendMode = 'server';
-    return 'server';
-  }
-  if (runtimeBackendMode !== 'unknown') {
-    return runtimeBackendMode;
-  }
-  if (!detectModePromise) {
-    detectModePromise = (async () => {
-      if (!isAndroidLocalAssetOrigin()) {
-        try {
-          const res = await fetch('/api/health', { method: 'GET', cache: 'no-store' });
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (res.ok && contentType.includes('application/json')) {
-            const data = (await res.json()) as { ok?: boolean; service?: string };
-            if (data?.ok && data?.service === 'ChatBoat') {
-              runtimeBackendMode = 'server';
-              return 'server';
-            }
-          }
-        } catch {
-          // Try hosted production origin if local relative API is unavailable
-        }
-      }
-
-      if (isAndroidLocalAssetOrigin()) {
-        try {
-          const res = await fetch(`${DEFAULT_CHATBOAT_BASE_URL}/api/health`, {
-            method: 'GET',
-            cache: 'no-store',
-          });
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (res.ok && contentType.includes('application/json')) {
-            const data = (await res.json()) as { ok?: boolean; service?: string };
-            if (data?.ok && data?.service === 'ChatBoat') {
-              runtimeFallbackBaseUrl = DEFAULT_CHATBOAT_BASE_URL;
-              runtimeBackendMode = 'server';
-              return 'server';
-            }
-          }
-        } catch {
-          // Fallback to static mode if offline or remote host unreachable
-        }
-      }
-
-      runtimeBackendMode = 'static';
-      return 'static';
-    })().finally(() => {
-      detectModePromise = null;
-    });
-  }
-  return detectModePromise;
+  runtimeBackendMode = 'server';
+  return 'server';
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -117,14 +48,12 @@ export function getApiBaseUrl(): string {
   } catch {
     stored = '';
   }
-  return normalizeBaseUrl(stored || envUrl || runtimeFallbackBaseUrl);
+  return normalizeBaseUrl(stored || envUrl || DEFAULT_CHATBOAT_BASE_URL);
 }
 
 export function setApiBaseUrl(url: string): string {
   const normalized = normalizeBaseUrl(url);
   runtimeBackendMode = 'unknown';
-  runtimeFallbackBaseUrl = '';
-  detectModePromise = null;
   try {
     if (normalized) {
       localStorage.setItem(API_BASE_STORAGE_KEY, normalized);
@@ -159,7 +88,7 @@ export function setSessionToken(token: string | null | undefined): void {
     const win = window as unknown as {
       ChatBoatAndroid?: { syncSessionToken?: (token: string, apiBase: string) => void };
     };
-    win.ChatBoatAndroid?.syncSessionToken?.(token || '', getApiBaseUrl() || DEFAULT_CHATBOAT_BASE_URL);
+    win.ChatBoatAndroid?.syncSessionToken?.(token || '', getApiBaseUrl());
   } catch {
     // ignore native bridge absence
   }
@@ -184,15 +113,9 @@ export function resolveAssetUrl(url: string): string {
 export function resolveWsUrl(path = '/ws'): string {
   const base = getApiBaseUrl();
   const token = getSessionToken();
-  let wsBase: string;
-  if (base) {
-    const parsed = new URL(base);
-    const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    wsBase = `${proto}//${parsed.host}${path}`;
-  } else {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    wsBase = `${proto}//${window.location.host}${path}`;
-  }
+  const parsed = new URL(base || DEFAULT_CHATBOAT_BASE_URL);
+  const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsBase = `${proto}//${parsed.host}${path}`;
   if (token) {
     const sep = wsBase.includes('?') ? '&' : '?';
     return `${wsBase}${sep}token=${encodeURIComponent(token)}`;
@@ -201,12 +124,6 @@ export function resolveWsUrl(path = '/ws'): string {
 }
 
 export async function apiFetch<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
-  const mode = await detectBackendMode();
-  if (mode === 'static') {
-    const mod = await loadStaticBackend();
-    return mod.handleStaticApiRequest<T>(url, options, getSessionToken());
-  }
-
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -248,7 +165,7 @@ export async function apiFetch<T = unknown>(url: string, options: RequestInit = 
     }
     if (res.status === 200 || res.status === 404 || res.status === 405) {
       throw new ApiError(
-        'Backend API server is not running on this address. Start with "npm start" or connect a ChatBoat Server URL below.',
+        'Backend API server is not reachable at this address.',
         res.status || 404,
         'NO_BACKEND'
       );
@@ -314,41 +231,13 @@ export interface UploadedImageResult {
 }
 
 export function useResolvedAssetUrl(url: string): string {
-  const [state, setState] = useState<{ url: string; value: string }>(() => ({
-    url,
-    value: resolveAssetUrl(url),
-  }));
+  const [resolved, setResolved] = useState<string>(() => resolveAssetUrl(url));
 
   useEffect(() => {
-    if (!url) {
-      setState({ url: '', value: '' });
-      return;
-    }
-    const baseResolved = resolveAssetUrl(url);
-    setState({ url, value: baseResolved });
-    if (!url.startsWith('/api/uploads/')) return;
-
-    let cancelled = false;
-    void detectBackendMode().then(async (mode) => {
-      if (cancelled || mode !== 'static') return;
-      const mod = await loadStaticBackend();
-      const cached = mod.getCachedStaticAssetUrl(url);
-      if (cached) {
-        if (!cancelled) setState({ url, value: cached });
-        return;
-      }
-      const dataUrl = await mod.resolveStaticAssetUrl(url);
-      if (!cancelled && dataUrl) {
-        setState({ url, value: dataUrl });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    setResolved(resolveAssetUrl(url));
   }, [url]);
 
-  if (!url) return '';
-  return state.url === url ? state.value : resolveAssetUrl(url);
+  return resolved;
 }
 
 export async function compressImageFile(file: File): Promise<File> {
@@ -416,11 +305,6 @@ export async function uploadImageWithProgress(
   }
 
   const optimizedFile = await compressImageFile(file);
-  const mode = await detectBackendMode();
-  if (mode === 'static') {
-    const mod = await loadStaticBackend();
-    return mod.handleStaticImageUpload(optimizedFile, context, getSessionToken(), onProgress);
-  }
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -446,7 +330,7 @@ export async function uploadImageWithProgress(
             xhr.status === 403
               ? 'Session authorization expired (403 Forbidden). Please refresh the page and retry.'
               : xhr.status === 200 || xhr.status === 404 || xhr.status === 405
-                ? 'Backend API server is not running on this address.'
+                ? 'Backend API server is not reachable at this address.'
                 : `Image upload failed (${xhr.status}). Please retry.`,
             xhr.status,
             xhr.status === 403

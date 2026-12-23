@@ -118,9 +118,8 @@ Write clean, production-ready **Node.js / TypeScript** bot code targeting the ex
 ### 1. Platform Overview & Auth
 - Bot creator/manager: **@botmother** (supports both slash commands and inline button management)
 - Token format: \`[10_digit_bot_id]:[26_alphanumeric_chars_A-Z_a-z_0-9]\` (${envVarLine})
-- Base API URL (both work identically):
+- Base API URL:
   - \`${origin}/bot<TOKEN>/<METHOD>\`
-  - \`${origin}/api/bot<TOKEN>/<METHOD>\`
 - Deep link format: \`${origin}/b/<bot_username>?start=<payload>\`
 - Response envelope: \`{ "ok": true, "result": ... }\` or \`{ "ok": false, "error_code": 4xx, "description": "..." }\`
 - Live machine-readable spec: \`GET ${origin}/api/docs/bots\`

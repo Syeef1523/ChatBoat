@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ApiError, apiFetch, detectBackendMode, isStaticHtmlMode, resolveWsUrl, setSessionToken } from '../lib/api';
+import { ApiError, apiFetch, resolveWsUrl, setSessionToken } from '../lib/api';
 import {
   dispatchStandardNotification,
   ensureAutoNotificationPermission,
@@ -93,7 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void syncNotificationSession(enabled);
   }, [user?.uid, user?.isBanned, user?.notificationPrefs?.browserPush]);
 
-  // Real-time WebSocket connection (skipped gracefully in serverless HTTP mode such as Netlify)
+  // Real-time WebSocket connection (gracefully falls back to HTTP polling when unavailable)
   useEffect(() => {
     if (!user || user.isBanned) {
       if (wsRef.current) {
@@ -258,13 +258,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void (async () => {
       try {
-        const mode = await detectBackendMode();
-        if (closedIntentionally) return;
-        if (mode === 'static' || isStaticHtmlMode()) {
-          setServerlessMode(true);
-          setWsConnected(false);
-          return;
-        }
         const health = await apiFetch<{ ok?: boolean; serverless?: boolean }>('/api/health');
         if (closedIntentionally) return;
         if (health?.serverless) {

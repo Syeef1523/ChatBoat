@@ -44,8 +44,8 @@ export interface BotEmitCallbacks {
   emitToUsers: (uids: string[], event: string, payload: unknown) => void;
 }
 
-const BOT_TOKEN_FORMAT_RE = /^(\d{8,14}):([A-Za-z0-9]{20,64})$/;
-const BOT_ROUTE_RE = /^\/bot(\d{8,14}:[A-Za-z0-9]{20,64})\/([A-Za-z0-9_]+)\/?$/;
+const BOT_TOKEN_FORMAT_RE = /^(\d{6,16}):([A-Za-z0-9_-]{10,64})$/;
+const BOT_ROUTE_RE = /^\/bot(\d{6,16}:[A-Za-z0-9_-]{10,64})\/([A-Za-z0-9_]+)\/?$/;
 const BOT_USERNAME_RE = /^[A-Za-z0-9_]{6,24}$/;
 const RESERVED_BOT_USERNAMES = new Set(['__proto__', 'constructor', 'prototype', 'botmother', 'cbnoti']);
 const MAX_BOT_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -2094,7 +2094,6 @@ export function getPublicBotApiSpec(origin: string) {
     version: '1.0.0',
     botMother: '@botmother',
     baseUrl: `${origin}/bot<TOKEN>/<METHOD>`,
-    apiBaseUrl: `${origin}/api/bot<TOKEN>/<METHOD>`,
     tokenFormat: '[bot_id]:[26_letters_using_A-Z,a-z,0-9]',
     deepLinkFormat: `${origin}/b/<bot_username>?start=<payload>`,
     methods: [

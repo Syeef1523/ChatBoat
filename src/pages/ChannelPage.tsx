@@ -463,8 +463,10 @@ export function ChannelPage() {
       }
     };
     const timer = setInterval(() => {
-      void poll();
-    }, 4000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void poll();
+      }
+    }, 6000);
     return () => clearInterval(timer);
   }, [wsConnected, channel?.channelId, outletCtx]);
 

@@ -7,19 +7,17 @@ import { ensureRtdbReady, syncLatestFromRtdbIfStale } from './store.ts';
 import { createBotApiMiddleware } from './bots.ts';
 import { emitToUser, emitToUsers } from './ws.ts';
 
+const BOT_API_PATH_RE = /^\/bot\d{6,16}:[A-Za-z0-9_-]{10,64}\/[A-Za-z0-9_]+\/?$/;
+
 export function createExpressApp(): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
 
-  // Normalize Netlify Function invocation paths so both /api/* and /.netlify/functions/api/* resolve identically
+  // Normalize /bot/<TOKEN>/<METHOD> alias to canonical /bot<TOKEN>/<METHOD>
   app.use((req, _res, next) => {
-    if (req.url === '/.netlify/functions/api') {
-      req.url = '/api';
-    } else if (req.url.startsWith('/.netlify/functions/api/')) {
-      req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
-    } else if (req.url.startsWith('/.netlify/functions/api?')) {
-      req.url = `/api${req.url.slice('/.netlify/functions/api'.length)}`;
+    if (/^\/bot\/\d{6,16}:/.test(req.url)) {
+      req.url = req.url.replace(/^\/bot\//, '/bot');
     }
     next();
   });
@@ -30,8 +28,12 @@ export function createExpressApp(): express.Express {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-ChatBoat-Bot-Api-Secret-Token'
+      );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -55,19 +57,38 @@ export function createExpressApp(): express.Express {
 
   const botApiMiddleware = createBotApiMiddleware({ emitToUser, emitToUsers });
 
-  // Mount root-level Telegram-style Bot API: /bot<TOKEN>/<METHOD>
+  // Mount Telegram-style Bot API exclusively at /bot<TOKEN>/<METHOD>
   app.use(async (req, res, next) => {
-    if (/^\/bot\d{8,14}:[A-Za-z0-9]{20,64}\/[A-Za-z0-9_]+\/?$/.test(req.path)) {
+    if (BOT_API_PATH_RE.test(req.path)) {
       await ensureRtdbReady();
-      await syncLatestFromRtdbIfStale();
+      await syncLatestFromRtdbIfStale(0);
       botApiMiddleware(req, res, next);
       return;
     }
     next();
   });
 
-  // Also mount inside /api: /api/bot<TOKEN>/<METHOD>
-  app.use('/api', botApiMiddleware);
+  // Browser visits to /bot redirect to bot documentation
+  app.get(['/bot', '/bot/'], (_req, res) => {
+    res.redirect(302, '/docs/bots');
+  });
+
+  // Browser visits to /bot/:username redirect to /b/:username
+  app.get('/bot/:username', (req, res) => {
+    res.redirect(301, `/b/${encodeURIComponent(req.params.username)}`);
+  });
+
+  // Root API status endpoint for /api browser visits
+  app.get(['/api', '/api/'], (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'ChatBoat API',
+      health: '/api/health',
+      botApi: '/bot<TOKEN>/<METHOD>',
+      docs: '/docs/bots',
+      status: 'online',
+    });
+  });
 
   app.use(attachAuth);
   app.use('/api', createApiRouter());

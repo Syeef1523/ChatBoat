@@ -175,11 +175,7 @@ export interface DatabaseState {
   ownerAllowedUsernames?: string[];
 }
 
-export const IS_SERVERLESS = Boolean(
-  typeof window !== 'undefined' ||
-    (typeof process !== 'undefined' &&
-      (process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.VERCEL))
-);
+export const IS_SERVERLESS = Boolean(typeof window !== 'undefined');
 
 export const DATA_DIR = IS_SERVERLESS
   ? path.join(os.tmpdir(), 'chatboat-data')

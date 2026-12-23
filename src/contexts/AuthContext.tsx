@@ -69,7 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void refreshUser();
   }, [refreshUser]);
 
-  // Real-time WebSocket connection (skipped gracefully in serverless HTTP mode such as Netlify)
+  // Real-time WebSocket connection (gracefully falls back to HTTP polling when unavailable)
   useEffect(() => {
     if (!user || user.isBanned) {
       if (wsRef.current) {

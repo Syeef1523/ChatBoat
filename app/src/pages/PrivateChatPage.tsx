@@ -424,8 +424,10 @@ export function PrivateChatPage() {
       }
     };
     const timer = setInterval(() => {
-      void poll();
-    }, 2500);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void poll();
+      }
+    }, 4000);
     return () => clearInterval(timer);
   }, [wsConnected, chatId, searchOpen, user?.uid, outletCtx]);
 

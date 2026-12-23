@@ -368,8 +368,10 @@ export function GroupChatPage() {
       }
     };
     const timer = setInterval(() => {
-      void poll();
-    }, 2500);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void poll();
+      }
+    }, 4000);
     return () => clearInterval(timer);
   }, [wsConnected, groupId, searchOpen, outletCtx]);
 

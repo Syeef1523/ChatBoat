@@ -15,6 +15,7 @@ import {
 import { ChatBoatLogo } from '../components/ChatBoatLogo';
 import { useToast } from '../contexts/ToastContext';
 import { copyTextToClipboard } from '../lib/share';
+import { getApiBaseUrl } from '../lib/api';
 
 function CodeBlock({ code, label }: { code: string; label?: string }) {
   const { showToast } = useToast();
@@ -91,10 +92,14 @@ export function BotDocsPage() {
   const [copiedCard, setCopiedCard] = useState<'endpoint' | 'deeplink' | null>(null);
   const [lang, setLang] = useState<'python' | 'node'>('python');
 
-  const origin = useMemo(
-    () => (typeof window !== 'undefined' ? window.location.origin : 'https://your-chatboat-domain.com'),
-    []
-  );
+  const origin = useMemo(() => {
+    const apiBase = getApiBaseUrl();
+    if (apiBase) return apiBase;
+    if (typeof window !== 'undefined' && window.location.hostname !== 'appassets.androidplatform.net') {
+      return window.location.origin;
+    }
+    return 'https://chatboat.orgs.bd';
+  }, []);
 
   const aiPrompt = useMemo(() => {
     const isPython = lang === 'python';
@@ -512,7 +517,7 @@ poll();`;
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">HTTP Bot API Methods</h2>
             </div>
             <a
-              href="/api/docs/bots"
+              href={`${origin}/api/docs/bots`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-xs font-mono text-sky-600 dark:text-sky-400 hover:underline"

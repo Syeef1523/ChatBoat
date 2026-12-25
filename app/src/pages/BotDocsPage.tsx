@@ -15,6 +15,7 @@ import {
 import { ChatBoatLogo } from '../components/ChatBoatLogo';
 import { useToast } from '../contexts/ToastContext';
 import { copyTextToClipboard } from '../lib/share';
+import { DEFAULT_CHATBOAT_BASE_URL, getApiBaseUrl } from '../lib/api';
 
 function CodeBlock({ code, label }: { code: string; label?: string }) {
   const { showToast } = useToast();
@@ -92,7 +93,7 @@ export function BotDocsPage() {
   const [lang, setLang] = useState<'python' | 'node'>('python');
 
   const origin = useMemo(
-    () => (typeof window !== 'undefined' ? window.location.origin : 'https://your-chatboat-domain.com'),
+    () => getApiBaseUrl() || DEFAULT_CHATBOAT_BASE_URL,
     []
   );
 
@@ -512,7 +513,7 @@ poll();`;
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">HTTP Bot API Methods</h2>
             </div>
             <a
-              href="/api/docs/bots"
+              href={`${origin}/api/docs/bots`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-xs font-mono text-sky-600 dark:text-sky-400 hover:underline"
